@@ -1,0 +1,15 @@
+{
+  "name": "herd-manager",
+  "private": true,
+  "version": "46.9.0",
+  "scripts": {
+    "test": "TZ=Europe/London node tests/integrity.test.js && node tests/function.test.mjs",
+    "test:layout": "node tests/layout/layout.test.js && node tests/layout/photos.test.js",
+    "test:photos": "node tests/layout/photos.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^26.0.0",
+    "@sparticuz/chromium": "^131.0.0",
+    "puppeteer-core": "^23.0.0"
+  }
+}
