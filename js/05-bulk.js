@@ -60,7 +60,7 @@ function parseDobOrAge(s) {
   const totalMonths = Math.round(years*12 + months);
   const dob = new Date();
   dob.setMonth(dob.getMonth() - totalMonths);
-  return { d: dob.toISOString().slice(0,10), approx:true, fail:false };
+  return { d: localISODate(dob), approx:true, fail:false };
 }
 function bulkCollectCandidates() {
   const out = [];

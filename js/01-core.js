@@ -1,4 +1,11 @@
-const APP_VERSION = "v46.1";
+const APP_VERSION = "v46.9";
+// Local calendar date as YYYY-MM-DD. toISOString() converts to UTC first, so in
+// British Summer Time anything before 01:00 reported *yesterday*, and a local
+// midnight date round-tripped through it came back a day early (due dates).
+function localISODate(d) {
+  const x = d || new Date();
+  return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-${String(x.getDate()).padStart(2,"0")}`;
+}
 // True when running as an installed home-screen app on iOS/iPadOS (not an
 // ordinary Safari tab). Real, confirmed reason this matters: iOS keeps a
 // home-screen app's storage completely separate from Safari's — even
@@ -85,7 +92,33 @@ const SPECIES_CONFIG = {
     // VCA Animal Hospitals (genuine veterinary source): 57-65 days, average 63.
     gestation: { min: 57, avg: 63, max: 65 }
   },
+  "cat": {
+    label: "Cat", labelPlural: "Cats", emoji: "&#128008;",
+    sexLabels: { female: "Queen", male: "Tom" },
+    sexIcons:  { female: "&#9792;", male: "&#9794;" },
+    traits: { roan: false },
+    breedExamples: "Domestic Shorthair, Maine Coon, Siamese&#8230;",
+    // Observed range 60-72 days, mean ~65.5 (peer-reviewed queen study, n=35);
+    // vet sources commonly quote 63-67 as the typical window.
+    gestation: { min: 60, avg: 65, max: 72 }
+  },
+  "gerbil": {
+    label: "Gerbil", labelPlural: "Gerbils", emoji: "&#128001;",
+    sexLabels: { female: "Female", male: "Male" },
+    sexIcons:  { female: "&#9792;", male: "&#9794;" },
+    traits: { roan: false },
+    breedExamples: "Mongolian, Agouti, Argente&#8230;",
+    // Merck Vet Manual: 24-26 days when not nursing. Females that mate again
+    // straight after a litter (postpartum) carry longer — 27+ days, up to ~48.
+    gestation: { min: 24, avg: 25, max: 26 },
+    gestationNote: "Longer (27+ days, up to about 48) if she was nursing a litter when she conceived."
+  },
+  // LEGACY — horses were removed from the app in v46.3. The entry stays only
+  // so existing horse records keep their species (sanitisePig / import fall
+  // back to the default species for unknown keys, which would silently turn
+  // horses into guinea pigs). It is hidden everywhere unless horse records exist.
   "horse": {
+    legacy: true,
     label: "Horse", labelPlural: "Horses", emoji: "&#128014;",
     sexLabels: { female: "Mare", male: "Stallion" },
     sexIcons:  { female: "&#9792;", male: "&#9794;" },
@@ -105,6 +138,35 @@ const SPECIES_CONFIG = {
   }
 };
 const DEFAULT_SPECIES = "guinea-pig";
+// Per-species display + care defaults. nailDays = a starting guess for days
+// between clips when an animal has no clip history yet (null = no routine
+// schedule: gerbils wear their nails down themselves; horses have hooves).
+// These are general-guidance starting points, not veterinary rules — the app
+// switches to each animal's own recorded interval as soon as it has history.
+const SPECIES_EXTRAS = {
+  "guinea-pig": { weightUnit: "g",  youngWord: "pups",    nailDays: 35 },
+  "rabbit":     { weightUnit: "g",  youngWord: "kits",    nailDays: 42 },
+  "ferret":     { weightUnit: "g",  youngWord: "kits",    nailDays: 21 },
+  "dog":        { weightUnit: "kg", youngWord: "puppies", nailDays: 28 },
+  "cat":        { weightUnit: "kg", youngWord: "kittens", nailDays: 21 },
+  "gerbil":     { weightUnit: "g",  youngWord: "pups",    nailDays: null },
+  "horse":      { weightUnit: "kg", youngWord: "foals",   nailDays: null }
+};
+Object.keys(SPECIES_EXTRAS).forEach(k => { if (SPECIES_CONFIG[k]) Object.assign(SPECIES_CONFIG[k], SPECIES_EXTRAS[k]); });
+// Weights are always STORED in grams; only the display/input unit varies.
+function weightUnitFor(species) { return speciesConfig(species).weightUnit === "kg" ? "kg" : "g"; }
+function fmtWeightNum(g, species) {
+  const n = parseFloat(g); if (isNaN(n)) return "";
+  return weightUnitFor(species) === "kg" ? String(Math.round(n / 10) / 100) : String(Math.round(n));
+}
+function fmtWeight(g, species)      { const n = fmtWeightNum(g, species); return n === "" ? "" : `${n} ${weightUnitFor(species)}`; }
+function fmtWeightShort(g, species) { const n = fmtWeightNum(g, species); return n === "" ? "" : `${n}${weightUnitFor(species)}`; }
+// Species shown in the switcher / add forms: everything except legacy
+// entries that have no records left.
+function visibleSpeciesKeys() {
+  return Object.keys(SPECIES_CONFIG).filter(k => !SPECIES_CONFIG[k].legacy ||
+    (Array.isArray(pigs) && pigs.some(p => p && (p.species || DEFAULT_SPECIES) === k && !p.deleted)));
+}
 function speciesConfig(key) { return SPECIES_CONFIG[key] || SPECIES_CONFIG[DEFAULT_SPECIES]; }
 // Small text helpers so copy like "No pigs match your filters" or
 // "Add one pig" reads correctly for whichever species tab is open, without
@@ -167,6 +229,7 @@ const ICONS = {
   "search": `<path d="m21 21-4.34-4.34" /><circle cx="11" cy="11" r="8" />`,
   "sparkle": `<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z" />`,
   "sparkles": `<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z" /><path d="M20 2v4" /><path d="M22 4h-4" /><circle cx="4" cy="20" r="2" />`,
+  "scissors": `<circle cx="6" cy="6" r="3" /><path d="M8.12 8.12 12 12" /><path d="M20 4 8.12 15.88" /><circle cx="6" cy="18" r="3" /><path d="M14.8 14.8 20 20" />`,
   "stethoscope": `<path d="M11 2v2" /><path d="M5 2v2" /><path d="M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1" /><path d="M8 15a6 6 0 0 0 12 0v-3" /><circle cx="20" cy="10" r="2" />`,
   "tag": `<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" /><circle cx="7.5" cy="7.5" r=".5" fill="currentColor" />`,
   "trash-2": `<path d="M10 11v6" /><path d="M14 11v6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M3 6h18" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />`,
@@ -233,7 +296,7 @@ function renderSpeciesSwitcher() {
   const currentLabel = document.getElementById("species-dropdown-current");
   const panel = document.getElementById("species-dropdown-panel");
   if (!btn || !currentLabel || !panel) return;
-  const keys = Object.keys(SPECIES_CONFIG);
+  const keys = visibleSpeciesKeys();
   if (keys.length < 2) { btn.style.display = "none"; panel.innerHTML = ""; return; } // nothing to switch between yet
   btn.style.display = "";
   const cfg = speciesConfig(activeSpecies);
@@ -383,7 +446,8 @@ function renderStaticSpeciesText() {
 // above (which already updates those options' text) doesn't need to know
 // or care that the visible UI changed; it just keeps working.
 function renderFilterChipFields() {
-  const fields = ["fsex", "froan", "faltered", "fst", "fsort"];
+  if (typeof syncLocationFilterOptions === "function") syncLocationFilterOptions();
+  const fields = ["fsex", "froan", "faltered", "fst", "floc", "fsort"];
   fields.forEach(id => {
     const select = document.getElementById(id);
     const container = document.getElementById(id + "-chips");
@@ -822,7 +886,7 @@ function hideLoader() {
 // Row structure: { id: 1, data: [...pigs] }
 // This means 1 read / 1 write per sync — negligible against Supabase free tier
 
-async function supaReq(method, path, body) {
+async function supaReq(method, path, body, extraHeaders) {
   const url = `${SUPA_URL}/rest/v1${path}`;
   // The anon key still goes in the "apikey" header — Supabase requires that
   // on every request regardless of auth state, it's how it knows which
@@ -834,11 +898,15 @@ async function supaReq(method, path, body) {
   // silently falling back to the old shared-key behaviour.
   const session = typeof authGetSession === "function" ? await authGetSession() : null;
   if (!session) throw new Error("Not signed in");
+  // Token expired and couldn't be refreshed (offline). Don't send a request we
+  // know will 401 — that used to throw the person back to the login screen.
+  if (session.stale) throw new Error("Offline \u2014 sign-in will refresh when you're back online");
   const headers = {
     "apikey": SUPA_KEY,
     "Authorization": `Bearer ${session.access_token}`,
     "Content-Type": "application/json",
-    "Prefer": method === "POST" ? "resolution=merge-duplicates,return=minimal" : "return=minimal"
+    "Prefer": method === "POST" ? "resolution=merge-duplicates,return=minimal" : "return=minimal",
+    ...(extraHeaders || {})
   };
   const opts = { method, headers };
   if (body !== undefined) opts.body = JSON.stringify(body);
@@ -878,12 +946,18 @@ async function cloudRead() {
     lastKnownRev = typeof res[0].rev === "number" ? res[0].rev : null;
     const d = res[0].data;
     // Backward compatible: older saves stored a plain pigs array directly
-    if (Array.isArray(d)) return { pigs: d, pairings: [], activity: [] };
+    if (Array.isArray(d)) return { pigs: d, pairings: [], activity: [], locations: null, herdDetails: null };
     return {
       pigs: Array.isArray(d.pigs) ? d.pigs : [],
       pairings: Array.isArray(d.pairings) ? d.pairings : [],
       activity: Array.isArray(d.activity) ? d.activity : [],
-      snapshots: Array.isArray(d.snapshots) ? d.snapshots : []
+      snapshots: Array.isArray(d.snapshots) ? d.snapshots : [],
+      // null (not []) when the cloud copy has no locations key yet, so callers
+      // keep this device's locations instead of wiping them.
+      locations: Array.isArray(d.locations) ? d.locations : null,
+      // Herd / breeder details (certificate header). null = the cloud copy has
+      // none yet, so this device keeps its own and uploads it.
+      herdDetails: (d.herdDetails && typeof d.herdDetails === "object" && !Array.isArray(d.herdDetails)) ? d.herdDetails : null
     };
   }
   return null; // table empty or not yet created
@@ -891,7 +965,22 @@ async function cloudRead() {
 
 let lastPayloadSig = "";
 function payloadSig(s){ let h=0; for(let i=0;i<s.length;i++){h=(h*31+s.charCodeAt(i))|0;} return `${s.length}:${h}`; }
+// The write itself is atomic: cloudWriteOnce() sends ONE conditional UPDATE
+// ("...WHERE rev = <the revision I last saw>") so the database, not this
+// browser, decides whether we were first. If someone else saved between our
+// check and our write, the update matches zero rows, nothing is overwritten,
+// and we go round again — the next check sees their change and shows the
+// conflict choice. (Before v46.9 this was check-then-write: a small window
+// where two simultaneous saves could both pass the check.)
 async function cloudWrite(pigsData, pairingsData, activityData) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if ((await cloudWriteOnce(pigsData, pairingsData, activityData)) !== false) return;
+    addLog("Another save landed first — re-checking");
+  }
+  throw new Error("Couldn't save: the cloud copy kept changing. Please try again in a moment.");
+}
+async function cloudWriteOnce(pigsData, pairingsData, activityData) {
+  let rowExists = null;       // unknown until the pre-check below succeeds
   // ── Conflict guard ──────────────────────────────────────────────────────
   // The whole herd is saved as one blob, so if two people edit at once the
   // last save would silently erase the other's work. This used to compare
@@ -908,10 +997,15 @@ async function cloudWrite(pigsData, pairingsData, activityData) {
   try {
     const cur = await supaReq("GET", "/herd?id=eq.1&select=updated_at,rev");
     const row = Array.isArray(cur) && cur[0] ? cur[0] : null;
+    rowExists = !!row;
     const curAt = row ? row.updated_at : null;
     const curRev = row && typeof row.rev === "number" ? row.rev : null;
     const revKnown = lastKnownRev !== null && curRev !== null;
-    const changed = revKnown ? curRev !== lastKnownRev
+    // The row exists but this device has no baseline revision at all (never
+    // read it, nothing stored): we can't know whether we'd overwrite someone,
+    // so treat it as a conflict rather than silently winning.
+    const baselineUnknown = !!row && curRev !== null && lastKnownRev === null && !lastKnownUpdatedAt;
+    const changed = baselineUnknown ? true : revKnown ? curRev !== lastKnownRev
                               : (curAt && lastKnownUpdatedAt && curAt !== lastKnownUpdatedAt);
     if (changed) {
       // A conflict genuinely CAN mean a real partner edit — but if this
@@ -960,17 +1054,43 @@ async function cloudWrite(pigsData, pairingsData, activityData) {
     if (e.message === "CONFLICT_PULLED") throw e;
     // If the check itself failed (offline blip), fall through and attempt the write
   }
-  const payload = { pigs: pigsData, pairings: pairingsData, activity: activityData, snapshots };
+  const payload = { pigs: pigsData, pairings: pairingsData, activity: activityData, snapshots, locations };
+  if (typeof getHerdDetails === "function") { const hd = getHerdDetails(); if (hd && Object.keys(hd).length) payload.herdDetails = hd; }
   // P1 — skip the upload entirely when nothing actually changed
   const sig = payloadSig(JSON.stringify(payload));
   if (sig === lastPayloadSig) { addLog("No changes since last sync — skipping upload"); return; }
   const stamp = new Date().toISOString();
   const nextRev = (lastKnownRev !== null ? lastKnownRev : 0) + 1;
-  await supaReq("POST", "/herd?on_conflict=id", [{ id: 1, data: payload, updated_at: stamp, rev: nextRev }]);
+  let landed = false;
+  if (rowExists === false && lastKnownRev === null) {
+    // Empty table: a plain insert (NOT an upsert), so if someone else created
+    // the row a moment ago the database refuses (HTTP 409) instead of merging over it.
+    try {
+      await supaReq("POST", "/herd", [{ id: 1, data: payload, updated_at: stamp, rev: nextRev }], { Prefer: "return=minimal" });
+      landed = true;
+    } catch (e) { if (!/HTTP 409/.test(e.message)) throw e; }
+  } else {
+    const updated = await supaReq("PATCH", `/herd?id=eq.1&rev=eq.${lastKnownRev !== null ? lastKnownRev : 0}`,
+      { data: payload, updated_at: stamp, rev: nextRev }, { Prefer: "return=representation" });
+    landed = Array.isArray(updated) && updated.length === 1;
+  }
+  if (!landed) return false;            // lost the race — nothing was overwritten
   lastKnownUpdatedAt = stamp;
   lastKnownRev = nextRev;
   lastPayloadSig = sig;
+  saveSyncBase();
 }
+
+// ── Sync baseline + dirty flag (survive an app close) ───────────────────────
+// pendingSave only lives in memory. If you edited offline and closed the app,
+// the next boot used to replace your local data with the cloud copy. These two
+// localStorage keys let boot tell "I have unsynced edits" apart from "I'm just
+// behind", and detect whether the cloud also moved while we were away.
+const DIRTY_KEY = "gp_dirty_v1", SYNC_BASE_KEY = "gp_sync_base_v1";
+function setDirty(on) { try { if (on) localStorage.setItem(DIRTY_KEY, "1"); else localStorage.removeItem(DIRTY_KEY); } catch(e) {} }
+function isDirty() { try { return localStorage.getItem(DIRTY_KEY) === "1"; } catch(e) { return false; } }
+function saveSyncBase() { try { localStorage.setItem(SYNC_BASE_KEY, JSON.stringify({ rev: lastKnownRev, at: lastKnownUpdatedAt })); } catch(e) {} }
+function loadSyncBase() { try { return JSON.parse(localStorage.getItem(SYNC_BASE_KEY) || "null"); } catch(e) { return null; } }
 
 // ── Force update ──────────────────────────────────────────────────────────────
 // Unregisters the service worker, deletes every cache, and reloads bypassing

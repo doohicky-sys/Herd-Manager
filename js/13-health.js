@@ -16,6 +16,7 @@ const HEALTH_TYPES = {
   "treatment":   { label: "Treatment",   icon: "stethoscope" },
   "illness":     { label: "Illness",     icon: "stethoscope" },
   "vet-visit":   { label: "Vet visit",   icon: "stethoscope" },
+  "nails":       { label: "Nail clip",   icon: "scissors" },
   "other":       { label: "Other",       icon: "stethoscope" }
 };
 function healthLogFor(p) {
@@ -102,7 +103,7 @@ function openHealthAdd(pigId) {
     <div class="mt">Log a health record &mdash; ${xe(p.n)}</div>
     <div class="twocol">
       <div class="f"><label>Type</label><select id="hl-type">${typeOptions}</select></div>
-      <div class="f"><label>Date</label><input type="date" id="hl-date" value="${new Date().toISOString().slice(0,10)}"></div>
+      <div class="f"><label>Date</label><input type="date" id="hl-date" value="${localISODate()}"></div>
     </div>
     <div class="f"><label>Note (optional)</label><textarea id="hl-note" placeholder="e.g. Annual booster, given by Dr. Patel&#8230;"></textarea></div>
     <div class="f"><label>Remind me again on (optional)</label><input type="date" id="hl-reminder"></div>

@@ -154,26 +154,62 @@ async function init() {
   await bootAppAfterAuth();
 }
 async function bootAppAfterAuth() {
+  try { localStorage.removeItem("gp_pre_import_backup"); } catch(e) {}   // old full-herd copy that doubled storage use
   navGo("herd");
   setSync("Loading…", "busy");
   const hadLocal = loadLocal();
   autoPurgeTrash();               // B4 — runs on every start, including offline
   if (typeof repairFamilyLinks === "function" && repairFamilyLinks()) saveLocal();
+  if (typeof repairLocations === "function" && repairLocations()) saveLocal();
   if (typeof migrateSpeciesField === "function" && migrateSpeciesField()) saveLocal();
   captureSnapshot();               // record today's count locally; cloud sync happens quietly below, never with a prompt
   if (!hadLocal) renderSkeleton(); else renderAll();
   setSync("Connecting to Supabase…", "busy");
   try {
+    const syncBase = loadSyncBase();        // read BEFORE cloudRead() moves lastKnownRev
+    // Remember what this device last synced against. If the read below fails
+    // (offline) a later save still compares against the right revision instead
+    // of having no baseline at all.
+    if (syncBase) {
+      if (typeof syncBase.rev === "number") lastKnownRev = syncBase.rev;
+      if (syncBase.at) lastKnownUpdatedAt = syncBase.at;
+    }
     const cloud = await cloudRead();
+    // Unsynced edits from a previous session (offline, or closed mid-debounce).
+    // Never silently replace them with the cloud copy.
+    if (hadLocal && isDirty() && cloud && cloud.pigs && cloud.pigs.length > 0) {
+      const cloudMoved = !syncBase ? true
+        : (typeof syncBase.rev === "number" && lastKnownRev !== null) ? syncBase.rev !== lastKnownRev
+        : syncBase.at !== lastKnownUpdatedAt;
+      let keepLocal = true;
+      if (cloudMoved) {
+        keepLocal = await confirmSheet({
+          title: "Changes on two devices",
+          body: "This device has changes that never reached the cloud, and the cloud has changed since. Keep this device's changes (overwrites the cloud copy), or load the cloud version (discards the unsynced changes here)?",
+          confirmLabel: "Keep this device's", cancelLabel: "Load cloud version", danger: true
+        });
+      }
+      if (keepLocal) {
+        addLog("Unsynced local changes found — keeping them and syncing");
+        renderAll();
+        pendingSave = true;
+        await flushSave();
+        return;
+      }
+      setDirty(false);
+    }
     if (cloud && cloud.pigs && cloud.pigs.length > 0) {
       pigs = cloud.pigs.filter(p => p && typeof p === "object");
       pairings = cloud.pairings || [];
       activity = cloud.activity || [];
       snapshots = cloud.snapshots || [];
-      locations = cloud.locations || [];
+      if (Array.isArray(cloud.locations)) locations = cloud.locations;   // keep local ones if the cloud copy predates the field
+      adoptCloudHerdDetails(cloud);
+      saveSyncBase(); setDirty(false);
       addLog(`Cloud loaded: ${pigs.length} pigs, ${pairings.length} pairings, ${activity.length} activity entries, ${snapshots.length} snapshots`);
       autoPurgeTrash();
       if (typeof repairFamilyLinks === "function" && repairFamilyLinks()) { saveLocal(); }
+      if (typeof repairLocations === "function" && repairLocations()) { saveLocal(); }
       if (typeof migrateSpeciesField === "function" && migrateSpeciesField()) { saveLocal(); }
       // FIX — this used to call save(), which can trigger the conflict-guard
       // dialog purely from OPENING the app (whoever opens second on a given
@@ -217,6 +253,7 @@ function save() {
   captureSnapshot();
   const localOk = saveLocal();
   pendingSave = true;
+  setDirty(true);
   clearTimeout(saveTimer);
   // Don't stomp a genuine "device storage full" warning that saveLocal() may
   // have just set — only show "Saving…" when the local write actually
@@ -235,11 +272,13 @@ async function flushSave() {
   pendingSave = false;
   try {
     await cloudWrite(pigs, pairings, activity);
+    if (!pendingSave) setDirty(false);   // nothing newer queued while we were uploading
     setSync("✓ Synced", "ok");
     addLog("Cloud save OK");
   } catch(e) {
     if (e.message === "CONFLICT_PULLED") {
       addLog("Sync conflict — pulled partner's version instead of overwriting");
+      setDirty(false);
       setSync("✓ Loaded partner's changes", "ok");
       return;
     }
@@ -289,43 +328,24 @@ async function checkStaleSilently(warnOnly) {
   }
 }
 window.addEventListener("pagehide", () => {
-  if (!pendingSave) return;
-  // Last resort: the page is being torn down right now, so this can't be an
-  // ordinary awaited fetch. sendBeacon() used to be used here, but it only
-  // supports a plain URL + body — there is no way to attach a custom
-  // Authorization header to it. That was fine when every request used the
-  // shared public anon key as a query-string parameter, but now that access
-  // requires a real per-session bearer token (see js/00-auth.js), a beacon
-  // call has no way to authenticate at all and would just fail silently
-  // (beacon responses aren't even readable by the page, so this would have
-  // looked like it worked while quietly saving nothing). fetch's
-  // `keepalive: true` is the correct replacement: it gives the same
-  // survives-page-teardown guarantee as sendBeacon, but is a normal fetch
-  // call that can carry a real Authorization header and, being a same
-  // Promise-returning call, can reuse authSession directly without an
-  // extra refresh round-trip triggered by a page that's already closing.
-  try {
-    if (!authSession || !authSession.access_token) return; // not signed in — nothing to save
-    const nextRev = (lastKnownRev !== null ? lastKnownRev : 0) + 1;
-    const body = JSON.stringify([{ id: 1, data: { pigs, pairings, activity, snapshots, locations }, updated_at: new Date().toISOString(), rev: nextRev }]);
-    fetch(`${SUPA_URL}/rest/v1/herd?on_conflict=id`, {
-      method: "POST",
-      headers: {
-        "apikey": SUPA_KEY,
-        "Authorization": `Bearer ${authSession.access_token}`,
-        "Content-Type": "application/json",
-        "Prefer": "resolution=merge-duplicates,return=minimal"
-      },
-      body,
-      keepalive: true
-    }).catch(() => {}); // page is already gone — nothing left to react to a failure with
-    addLog("pagehide — keepalive save attempted");
-  } catch(e) { /* nothing more we can do at this point */ }
+  // The old keepalive-fetch here bypassed the conflict guard and is capped at
+  // 64KB by browsers (a real herd is larger), so it silently saved nothing.
+  // The dirty flag (setDirty in save()) now guarantees unsynced edits are
+  // recovered on next launch, so this is just a best-effort flush.
+  if (pendingSave) flushSave();
 });
 
 // ── Force pull ────────────────────────────────────────────────────────────────
 let lastPullSummary = "";
 async function forceCloudPull(silent) {
+  // Never overwrite edits that haven't reached the cloud yet.
+  if (pendingSave) {
+    await flushSave();
+    if (pendingSave) {
+      if (!silent) toast("You have changes that haven\u2019t synced yet \u2014 try again once they have", "err", 4000);
+      return;
+    }
+  }
   setSync("Pulling…", "busy");
   try {
     const cloud = await cloudRead();
@@ -344,8 +364,11 @@ async function forceCloudPull(silent) {
       pairings = cloud.pairings || [];
       activity = cloud.activity || [];
       snapshots = cloud.snapshots || [];
-      locations = cloud.locations || [];
+      if (Array.isArray(cloud.locations)) locations = cloud.locations;
+      adoptCloudHerdDetails(cloud);
+      saveSyncBase(); setDirty(false);
       if (typeof repairFamilyLinks === "function") repairFamilyLinks();
+      if (typeof repairLocations === "function") repairLocations();
       lastPullSummary = [
         added ? `${added} added` : null,
         changed ? `${changed} updated` : null,
@@ -375,18 +398,21 @@ async function silentSnapshotSync() {
     // rather than overwriting pigs/pairings/activity with our local copy —
     // this can never clobber a partner's concurrent edit.
     const merged = { ...cloudData, snapshots };
-    // This write must still carry the row's current `rev` forward unchanged
-    // (not omit it, and not bump it) — omitting it here used to blank the
-    // column out on every quiet daily-snapshot sync, which then corrupted
-    // the NEXT real cloudWrite()'s conflict check: with `rev` gone, that
-    // check silently fell back to comparing timestamps, exactly the
-    // weaker check `rev` was added to replace. Keeping it identical here
-    // preserves the guarantee without this quiet, no-conflict-check path
-    // needing an actual increment of its own.
-    const nextRev = cloudRev !== null ? cloudRev : ((lastKnownRev !== null ? lastKnownRev : 0) + 1);
-    await supaReq("POST", "/herd?on_conflict=id", [{ id: 1, data: merged, updated_at: row ? row.updated_at : new Date().toISOString(), rev: nextRev }]);
+    // Quiet by design: it does NOT bump `rev` (so the partner never gets a
+    // "changes on another device" prompt just because a daily snapshot landed)
+    // and keeps `updated_at` as it was. But it is still CONDITIONAL — one
+    // UPDATE ... WHERE rev = <what I just read> — so if the partner saved
+    // between our read and this write, it matches zero rows and we simply skip
+    // (the snapshots ride along with the next real save anyway). It used to be
+    // a blind upsert, which could overwrite a save made in that gap.
+    if (!row || cloudRev === null) { addLog("Snapshot sync skipped: nothing in the cloud to merge into yet"); return; }
+    const nextRev = cloudRev;
+    const updated = await supaReq("PATCH", `/herd?id=eq.1&rev=eq.${cloudRev}`,
+      { data: merged, updated_at: row.updated_at }, { Prefer: "return=representation" });
+    if (!(Array.isArray(updated) && updated.length === 1)) { addLog("Snapshot sync skipped: the cloud changed first"); return; }
     lastKnownRev = nextRev;
     if (row) lastKnownUpdatedAt = row.updated_at;
+    saveSyncBase();
     addLog("Daily snapshot synced quietly (no conflict check needed)");
   } catch(e) {
     addLog(`Snapshot sync skipped: ${e.message}`);

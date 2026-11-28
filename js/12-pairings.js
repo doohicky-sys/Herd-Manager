@@ -27,7 +27,7 @@ function pairingDueDates(pairing) {
   const addDays = (d, n) => {
     const r = new Date(d);
     r.setDate(r.getDate() + n);
-    return r.toISOString().slice(0, 10);
+    return localISODate(r);
   };
   return {
     min: addDays(base, cfg.gestation.min),
@@ -107,7 +107,7 @@ function endPairing(pairingId, outcome) {
   const pr = ensurePairingsArray().find(x => x.id === pairingId);
   if (!pr) return;
   pr.status = outcome === "born" ? "born" : "ended";
-  pr.outcomeDate = new Date().toISOString().slice(0, 10);
+  pr.outcomeDate = localISODate();
   const female = pigs.find(p => p.id === pr.femaleId);
   logActivity(outcome === "born"
     ? `${icon("cake",14,"icon-inline")} ${xe(female?.n||"?")}'s litter arrived`
@@ -172,6 +172,7 @@ function pairingActiveBlockHTML(pr) {
       </div>
     </div>
     ${dates ? `<div class="ig-row"><span class="ig-key">Due window</span><span class="ig-val">${xe(dates.min)} \u2013 ${xe(dates.max)}</span></div>` : ""}
+    ${cfg.gestationNote ? `<div class="ig-free" style="color:var(--text2);font-size:12px">${xe(cfg.gestationNote)}</div>` : ""}
     ${pr.notes ? `<div class="ig-row"><span class="ig-key">Notes</span><span class="ig-val">${xe(pr.notes)}</span></div>` : ""}
   `;
 }
@@ -189,7 +190,7 @@ function openPairingAdd(femaleId) {
       <option value="">Select a ${xe(speciesConfig(species).sexLabels.male.toLowerCase())}&#8230;</option>
       ${males.map(m => `<option value="${xe(m.id)}">${xe(m.n||"Unnamed")}</option>`).join("")}
     </select></div>
-    <div class="f"><label>Date paired</label><input type="date" id="pr-date" value="${new Date().toISOString().slice(0,10)}" max="${new Date().toISOString().slice(0,10)}"></div>
+    <div class="f"><label>Date paired</label><input type="date" id="pr-date" value="${localISODate()}" max="${localISODate()}"></div>
     <div class="f"><label>Notes (optional)</label><textarea id="pr-notes" placeholder="Anything worth remembering&#8230;"></textarea></div>
     <div class="ma">
       <button class="btn btnsm" onclick="cov('ov-edit');openDetail('${xe(femaleId)}')">Cancel</button>

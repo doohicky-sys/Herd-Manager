@@ -1,162 +1,149 @@
 // Cloudflare Pages Function — deployed automatically at /imgbb-upload
-// (the file's path under /functions IS the route: functions/imgbb-upload.js
-// becomes /imgbb-upload with no extra routing config needed).
+// (the file's path under /functions IS the route).
 //
-// Purpose: keep the ImgBB API key server-side only. The browser sends us the
-// image (either as multipart form data from a device upload, or as a JSON
-// {image} for the "optimise an existing photo" re-upload path), we attach
-// the real key ourselves, forward to ImgBB, and hand back exactly the JSON
-// shape ImgBB normally returns — so 02-photos.js barely has to change.
+// Purpose: keep the ImgBB API key server-side. The browser sends us an image,
+// we attach the real key, forward to ImgBB and hand back ImgBB's own JSON.
 //
-// Set IMGBB_KEY in: Cloudflare dashboard → Workers & Pages → your project →
-// Settings → Environment variables → add IMGBB_KEY (tick "Encrypt"). It is
-// then available here as context.env.IMGBB_KEY and is NEVER sent to the
-// browser in any response.
+// v46.8 hardening — this endpoint used to accept ANY request that lacked a
+// Sec-Fetch-Site/Origin header (e.g. plain curl), so anyone who found the URL
+// could use it as a free image host on your ImgBB quota. Now:
+//   1. A valid Supabase sign-in is REQUIRED (Authorization: Bearer <token>),
+//      checked against Supabase itself, so only the signed-in family can upload.
+//   2. The upload must really be an image (magic bytes checked), under the size cap.
+//   3. The "re-upload from a URL" path only accepts ImgBB's own i.ibb.co links,
+//      so it can't be used to make our server fetch arbitrary addresses.
+//   4. CORS is no longer a wildcard; only the app's own origin is echoed back.
 //
-// IMPORTANT, HARD-WON FIX: this used to export separate onRequestPost /
-// onRequestGet functions, which is the standard, documented Cloudflare
-// Pages Functions pattern — but every real photo upload from the deployed
-// app was genuinely failing with a 405 "Method Not Allowed", even though
-// the browser was demonstrably sending a real POST (confirmed directly in
-// the client code) and the function was confirmed present and deployed
-// (confirmed directly in the Cloudflare dashboard). This turned out to
-// match a real, independently-reported Cloudflare Pages issue: several
-// unrelated developers have hit the exact same thing — onRequestPost
-// silently not being reached, 405 returned instead — with no fix from
-// Cloudflare at the time this was found. Since that's infrastructure
-// behaviour outside this app's own code, the fix is to route around it
-// rather than wait on it: a single onRequest export, dispatching on
-// request.method internally, is a genuinely different code path through
-// Cloudflare's function loader than named per-method exports, and several
-// people hitting this exact issue confirmed it resolves it.
+// Environment variables (Cloudflare → Workers & Pages → project → Settings):
+//   IMGBB_KEY        (required, encrypted) your ImgBB API key
+//   ALLOWED_ORIGINS  (optional) extra comma-separated origins, e.g. a custom domain
+//   SUPABASE_URL / SUPABASE_ANON_KEY  (optional) default to this project's public values
+//
+// KEEP: a single onRequest export dispatching on request.method. Separate
+// onRequestPost/onRequestGet exports returned 405 on the deployed site (a real,
+// independently reported Cloudflare Pages issue). OPTIONS must also be answered.
+const DEFAULT_SUPA_URL = "https://zpbvscpbnazqdsrxbovi.supabase.co";
+const DEFAULT_SUPA_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpwYnZzY3BibmF6cWRzcnhib3ZpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzkyNDYzMDcsImV4cCI6MjA5NDgyMjMwN30.NhoY86X5tpXDPrUqkxpuqxqader3gk_ACsR-0S1Zk_A";
+const DEFAULT_ORIGINS = ["https://herd-manager-2qd.pages.dev"];
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const IBB_URL = /^https:\/\/i\.ibb\.co\/[A-Za-z0-9_\-\/.]+$/;
+const JWT_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+const tokenCache = new Map();   // token -> expiry ms (per isolate; saves a round trip per photo)
+
 export async function onRequest(context) {
   const { request } = context;
-  // CRITICAL FIX: this fell through to the generic "unsupported method"
-  // 405 response for OPTIONS requests too — and a browser can send a real
-  // OPTIONS preflight before the actual POST even for same-origin requests
-  // in some circumstances (Cloudflare's own edge, or a more conservative
-  // browser implementation than the strict spec requires, can still issue
-  // one). Every single failed upload in the reported logs was a 405 with
-  // no exception — completely consistent with the PREFLIGHT itself being
-  // rejected before the real POST was ever allowed to be sent, which would
-  // make the browser report the whole request as failed without the real
-  // POST handler in this file ever running at all. This responds to
-  // OPTIONS correctly instead of falling through to a blanket rejection.
   if (request.method === "OPTIONS") {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": request.headers.get("Origin") || "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-        "Access-Control-Max-Age": "86400"
-      }
-    });
+    return new Response(null, { status: 204, headers: { ...corsHeaders(request, context.env), "Access-Control-Allow-Methods": "POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization", "Access-Control-Max-Age": "86400" } });
   }
   if (request.method === "POST") return handlePost(context);
-  if (request.method === "GET") return jsonError("This endpoint only accepts POST requests.", 405);
-  return jsonError(`Unsupported method: ${request.method}`, 405);
+  return jsonError("This endpoint only accepts POST requests.", 405, request, context.env);
+}
+
+function allowedOrigins(env) {
+  const extra = String((env && env.ALLOWED_ORIGINS) || "").split(",").map(s => s.trim()).filter(Boolean);
+  return DEFAULT_ORIGINS.concat(extra);
+}
+function corsHeaders(request, env) {
+  const origin = request.headers.get("Origin") || "";
+  return allowedOrigins(env).includes(origin) ? { "Access-Control-Allow-Origin": origin, "Vary": "Origin" } : { "Vary": "Origin" };
+}
+
+async function verifyUser(request, env) {
+  const m = /^Bearer\s+(\S+)$/i.exec(request.headers.get("Authorization") || "");
+  if (!m || m[1].length > 4096 || !JWT_SHAPE.test(m[1])) return false;
+  const token = m[1], now = Date.now();
+  if ((tokenCache.get(token) || 0) > now) return true;
+  try {
+    const r = await fetch(`${(env && env.SUPABASE_URL) || DEFAULT_SUPA_URL}/auth/v1/user`, {
+      headers: { apikey: (env && env.SUPABASE_ANON_KEY) || DEFAULT_SUPA_KEY, Authorization: `Bearer ${token}` }
+    });
+    if (!r.ok) return false;
+    tokenCache.set(token, now + 60000);
+    if (tokenCache.size > 200) tokenCache.clear();
+    return true;
+  } catch (_) { return false; }
 }
 
 async function handlePost(context) {
   const { request, env } = context;
 
-  // Only accept requests that genuinely came from the app itself. Without
-  // this, anyone who discovers this URL could send photos through it all
-  // day, burning through the ImgBB upload quota on your account — the key
-  // itself stays hidden either way, but the quota is still yours to lose.
-  //
-  // Sec-Fetch-Site is the modern, purpose-built signal for this check: the
-  // BROWSER sets it (a page's own JavaScript cannot fake it), and it says
-  // plainly whether a request is "same-origin", "same-site", "cross-site",
-  // or "none" (typed directly into the address bar / first navigation).
-  // We fall back to comparing the Origin header for older browsers that
-  // don't send Sec-Fetch-Site yet. If you ever move this app to a
-  // different address, update ALLOWED_ORIGINS below to match.
-  const ALLOWED_ORIGINS = [
-    "https://herd-manager-2qd.pages.dev"
-  ];
+  // Defence in depth (the sign-in below is the real gate): a browser says where a
+  // request came from, and a page on another site must not be able to drive this.
   const fetchSite = request.headers.get("Sec-Fetch-Site");
   const origin = request.headers.get("Origin") || "";
-  const looksSameOrigin = fetchSite ? (fetchSite === "same-origin" || fetchSite === "none")
-                                     : (!origin || ALLOWED_ORIGINS.includes(origin));
-  if (!looksSameOrigin) {
-    return jsonError("Requests must come from the Herd Manager app.", 403);
-  }
+  const sameOrigin = fetchSite ? fetchSite === "same-origin" : (!origin || allowedOrigins(env).includes(origin));
+  if (!sameOrigin) return jsonError("Requests must come from the Herd Manager app.", 403, request, env);
 
-  // Refuse anything obviously oversized before doing any real work. 15MB is
-  // generous for a phone photo with plenty of headroom, while still
-  // refusing anything wildly larger than a photo should ever be.
-  const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+  if (!(await verifyUser(request, env))) return jsonError("Please sign in again to upload photos.", 401, request, env);
+
   const contentLength = parseInt(request.headers.get("Content-Length") || "0", 10);
-  if (contentLength > MAX_UPLOAD_BYTES) {
-    return jsonError("That file is too large to upload.", 413);
-  }
-
-  if (!env.IMGBB_KEY) {
-    return jsonError("Server is missing IMGBB_KEY — add it in Cloudflare Pages → Settings → Environment variables.", 500);
-  }
+  if (contentLength > MAX_UPLOAD_BYTES * 1.4) return jsonError("That file is too large to upload.", 413, request, env);
+  if (!env.IMGBB_KEY) return jsonError("Server is missing IMGBB_KEY — add it in Cloudflare Pages → Settings → Environment variables.", 500, request, env);
 
   let outgoing;
-  try {
-    outgoing = await buildImgbbForm(request);
-  } catch (err) {
-    return jsonError(err.message || "Could not read the upload from the request.", 400);
-  }
-
+  try { outgoing = await buildImgbbForm(request); }
+  catch (err) { return jsonError(err.message || "Could not read the upload from the request.", err.status || 400, request, env); }
   outgoing.append("key", env.IMGBB_KEY);
 
   let imgbbResponse;
-  try {
-    imgbbResponse = await fetch("https://api.imgbb.com/1/upload", {
-      method: "POST",
-      body: outgoing
-    });
-  } catch (err) {
-    return jsonError("Could not reach ImgBB right now. Please try again.", 502);
-  }
+  try { imgbbResponse = await fetch("https://api.imgbb.com/1/upload", { method: "POST", body: outgoing }); }
+  catch (err) { return jsonError("Could not reach ImgBB right now. Please try again.", 502, request, env); }
 
-  // Pass ImgBB's response straight through — 02-photos.js already knows how
-  // to read { success, data: { url, medium, thumb } }, so no shape changes
-  // are needed on the client for existing success/error handling to keep working.
-  const text = await imgbbResponse.text();
-  return new Response(text, {
+  // ImgBB's own JSON passes straight through; 02-photos.js already reads it.
+  return new Response(await imgbbResponse.text(), {
     status: imgbbResponse.status,
-    headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": request.headers.get("Origin") || "*" }
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...corsHeaders(request, env) }
   });
 }
 
-// Accepts either:
-//  (a) multipart/form-data with an "image" field (base64 or raw file) — used
-//      for a fresh photo taken/picked on the device, or
-//  (b) application/json { image: "<url or base64>" } — used by the
-//      "optimise existing photo" path, which currently sources FROM a URL.
-// Either way we normalise to the multipart body ImgBB itself expects.
+// ── What counts as an image ─────────────────────────────────────────────
+function sniffImage(b) {                       // b: first bytes
+  if (b.length >= 3 && b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return true;                                  // JPEG
+  if (b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) return true;                  // PNG
+  if (b.length >= 4 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return true;                  // GIF
+  if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return true; // WebP
+  if (b.length >= 2 && b[0] === 0x42 && b[1] === 0x4D) return true;                                                    // BMP
+  return false;
+}
+function reject(message, status) { const e = new Error(message); e.status = status || 400; return e; }
+function checkBase64Image(str) {
+  const s = String(str).replace(/\s+/g, "");
+  if (!s || !/^[A-Za-z0-9+\/]+={0,2}$/.test(s)) throw reject("That doesn't look like an image.");
+  if (s.length * 0.75 > MAX_UPLOAD_BYTES) throw reject("That file is too large to upload.", 413);
+  let head; try { head = Uint8Array.from(atob(s.slice(0, 24)), c => c.charCodeAt(0)); } catch (_) { throw reject("That doesn't look like an image."); }
+  if (!sniffImage(head)) throw reject("Only JPEG, PNG, GIF, WebP or BMP images can be uploaded.");
+  return s;
+}
+
+// Accepts multipart/form-data with an "image" field (base64 string or file), or
+// JSON { image } holding base64 or an i.ibb.co URL (the "optimise" path).
 async function buildImgbbForm(request) {
   const contentType = request.headers.get("content-type") || "";
   const out = new FormData();
-
   if (contentType.includes("multipart/form-data")) {
-    const incoming = await request.formData();
-    const image = incoming.get("image");
-    if (!image) throw new Error("No 'image' field in the upload.");
+    const image = (await request.formData()).get("image");
+    if (!image) throw reject("No 'image' field in the upload.");
+    if (typeof image === "string") { out.append("image", checkBase64Image(image)); return out; }
+    if (image.size > MAX_UPLOAD_BYTES) throw reject("That file is too large to upload.", 413);
+    if (!sniffImage(new Uint8Array(await image.slice(0, 16).arrayBuffer()))) throw reject("Only JPEG, PNG, GIF, WebP or BMP images can be uploaded.");
     out.append("image", image);
     return out;
   }
-
   if (contentType.includes("application/json")) {
     const body = await request.json();
-    if (!body || !body.image) throw new Error("No 'image' value in the JSON body.");
-    out.append("image", body.image); // ImgBB accepts a URL or base64 string here too
+    if (!body || typeof body.image !== "string" || !body.image) throw reject("No 'image' value in the JSON body.");
+    if (/^https?:/i.test(body.image)) {
+      if (!IBB_URL.test(body.image)) throw reject("Only existing ImgBB photos can be re-uploaded.");
+      out.append("image", body.image);
+    } else out.append("image", checkBase64Image(body.image));
     return out;
   }
-
-  throw new Error(`Unsupported content type: ${contentType || "(none)"}`);
+  throw reject(`Unsupported content type: ${contentType || "(none)"}`);
 }
 
-function jsonError(message, status) {
+function jsonError(message, status, request, env) {
   return new Response(JSON.stringify({ success: false, error: { message } }), {
-    status,
-    headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }
+    status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...corsHeaders(request, env) }
   });
 }

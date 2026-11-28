@@ -62,7 +62,7 @@ async function authReq(path, body) {
     const data = txt ? JSON.parse(txt) : null;
     if (!r.ok) {
       const msg = (data && (data.error_description || data.msg || data.error)) || `HTTP ${r.status}`;
-      throw new Error(msg);
+      const err = new Error(msg); err.status = r.status; throw err;
     }
     return data;
   } catch(e) {
@@ -104,25 +104,37 @@ async function authSignOut() {
 // re-entering the password — exactly like the session cookie in a normal
 // website, just implemented explicitly here since there's no SDK managing
 // it automatically.
+let authRefreshInflight = null;
 async function authRefresh() {
   if (!authSession || !authSession.refresh_token) return null;
-  try {
-    const data = await authReq("/token?grant_type=refresh_token", { refresh_token: authSession.refresh_token });
-    const session = {
-      access_token: data.access_token,
-      refresh_token: data.refresh_token,
-      expires_at: Math.floor(Date.now() / 1000) + (data.expires_in || 3600)
-    };
-    authSaveSession(session);
-    return session;
-  } catch(e) {
-    // Refresh token itself is invalid/expired/revoked — this device is
-    // genuinely signed out, not just offline. Clear the stale session so
-    // the login gate shows instead of looping on a token that will never
-    // work again.
-    authSaveSession(null);
-    return null;
-  }
+  // Single-flight: parallel callers share one refresh. Supabase rotates the
+  // refresh token on use, so two concurrent refreshes can invalidate each other.
+  if (authRefreshInflight) return authRefreshInflight;
+  authRefreshInflight = (async () => {
+    try {
+      const data = await authReq("/token?grant_type=refresh_token", { refresh_token: authSession.refresh_token });
+      const session = {
+        access_token: data.access_token,
+        refresh_token: data.refresh_token,
+        expires_at: Math.floor(Date.now() / 1000) + (data.expires_in || 3600)
+      };
+      authSaveSession(session);
+      return session;
+    } catch(e) {
+      // Only a server REJECTION means this device is signed out. A network
+      // failure / timeout / 5xx just means we can't refresh right now (e.g.
+      // offline) — keep the session, flag it stale, and let the app run from
+      // local data. Clearing it on any error used to lock people out offline.
+      if (e && (e.status === 400 || e.status === 401 || e.status === 403 || e.status === 422)) {
+        authSaveSession(null);
+        return null;
+      }
+      return { ...authSession, stale: true };
+    } finally {
+      authRefreshInflight = null;
+    }
+  })();
+  return authRefreshInflight;
 }
 
 // Returns a valid session (refreshing first if the current one is expired

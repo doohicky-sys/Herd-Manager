@@ -76,7 +76,7 @@ async function rhSetStage(pigId, stageKey) {
     if (!ok) return;
   }
   rh.stage = stageKey;
-  rh.history.push({ stage: stageKey, at: new Date().toISOString().slice(0,10) });
+  rh.history.push({ stage: stageKey, at: localISODate() });
   if (stageKey === "collected") {
     p.rehomed = true;
     logActivity(`${icon("home",14,"icon-inline")} ${xe(p.n)} was collected by their new owner`);
@@ -223,6 +223,10 @@ function renderHealth() {
     { key:"family", label:"No family links",       list: active.filter(p=>!(p.family||[]).length) },
     { key:"weight", label:"No weight recorded",    list: active.filter(p=>!(p.weights||[]).length) }
   ];
+  // Only worth flagging once the person actually uses locations for this species.
+  if (typeof locationsForSpecies === "function" && locationsForSpecies(activeSpecies).length) {
+    healthChecks.push({ key:"housing", label:"Not housed in a location", list: active.filter(p=>!p.locationId) });
+  }
   const el = document.getElementById("health-list");
   const total = healthChecks.reduce((s,c)=>s+c.list.length,0);
   if (!total) { el.innerHTML = `<div class="milestones-empty">All records look complete. ${icon("party-popper",16,"icon-inline")}</div>`; return; }
@@ -420,17 +424,17 @@ function weightCardHTML(p) {
     ${last ? `
       <div class="wt-head">
         <div>
-          <div class="wt-now">${xe(last.g)}<span class="wt-unit">g</span></div>
+          <div class="wt-now">${xe(fmtWeightNum(last.g,p.species))}<span class="wt-unit">${weightUnitFor(p.species)}</span></div>
           <div class="wt-when">Last weighed ${xe(last.d)}</div>
         </div>
         ${tr ? `<div class="wt-trend ${tr.concern?"wt-concern":(tr.diff>=0?"wt-up":"wt-down")}">
-          ${tr.diff>0?"&#9650;":tr.diff<0?"&#9660;":"&#8213;"} ${Math.abs(tr.diff)}g
+          ${tr.diff>0?"&#9650;":tr.diff<0?"&#9660;":"&#8213;"} ${fmtWeightShort(Math.abs(tr.diff),p.species)}
           <span class="wt-pct">${tr.pct>0?"+":""}${tr.pct}%</span>
         </div>` : ""}
       </div>
       ${w.length>1 ? svgSparkline(w.map(x=>parseFloat(x.g)), `var(${inkVar})`) : ""}
       ${tr && tr.concern ? `<div class="wt-warn">&#9888;&#65039; Down ${Math.abs(tr.pct)}% since ${xe(tr.from.d)} &mdash; worth a closer look.</div>` : ""}
-      <div class="wt-list">${w.slice(-5).reverse().map(x=>`<div class="wt-row"><span>${xe(x.d)}</span><span>${xe(x.g)} g</span></div>`).join("")}</div>
+      <div class="wt-list">${w.slice(-5).reverse().map(x=>`<div class="wt-row"><span>${xe(x.d)}</span><span>${xe(fmtWeight(x.g,p.species))}</span></div>`).join("")}</div>
     ` : `<div class="ig-free" style="color:var(--text2)">No weights recorded yet.</div>`}
     <div class="ig-free"><button class="btn btnsm" onclick="openWeightAdd('${xe(p.id)}')">&#9878; Record a weight</button></div>
   </div>`;
@@ -442,10 +446,10 @@ function openWeightAdd(pigId) {
   document.getElementById("me").innerHTML = `
     <button class="mc" onclick="cov('ov-edit');openDetail('${xe(pigId)}')" aria-label="Close">&#10005;</button>
     <div class="mt">Record a weight &mdash; ${xe(p.n)}</div>
-    ${last ? `<p style="font-size:var(--fs-sm);color:var(--text2);margin-bottom:12px">Last recorded: <strong>${xe(last.g)} g</strong> on ${xe(last.d)}</p>` : ""}
+    ${last ? `<p style="font-size:var(--fs-sm);color:var(--text2);margin-bottom:12px">Last recorded: <strong>${xe(fmtWeight(last.g,p.species))}</strong> on ${xe(last.d)}</p>` : ""}
     <div class="twocol">
-      <div class="f"><label for="wt-date">Date</label><input type="date" id="wt-date" value="${new Date().toISOString().slice(0,10)}"></div>
-      <div class="f"><label for="wt-g">Weight (grams)</label><input type="number" id="wt-g" inputmode="numeric" min="1" max="3000" placeholder="e.g. 950"></div>
+      <div class="f"><label for="wt-date">Date</label><input type="date" id="wt-date" value="${localISODate()}"></div>
+      <div class="f"><label for="wt-g">Weight (${weightUnitFor(p.species)==="kg"?"kilograms":"grams"})</label><input type="number" id="wt-g" inputmode="decimal" min="${weightUnitFor(p.species)==="kg"?"0.01":"1"}" step="${weightUnitFor(p.species)==="kg"?"0.01":"1"}" placeholder="${weightUnitFor(p.species)==="kg"?"e.g. 4.2":"e.g. 950"}"></div>
     </div>
     <div class="ma">
       <button class="btn btnsm" onclick="cov('ov-edit');openDetail('${xe(pigId)}')">Cancel</button>
@@ -457,13 +461,15 @@ function openWeightAdd(pigId) {
 function saveWeight(pigId) {
   const p = pigs.find(x=>x.id===pigId); if (!p) return;
   const d = document.getElementById("wt-date").value;
-  const g = parseFloat(document.getElementById("wt-g").value);
-  if (!d || !g || g <= 0) { toast("Enter a date and a weight in grams", "err"); return; }
+  const raw = parseFloat(document.getElementById("wt-g").value);
+  const kg = weightUnitFor(p.species) === "kg";
+  const g = kg ? Math.round(raw * 1000) : raw;      // always stored in grams
+  if (!d || !raw || raw <= 0) { toast(`Enter a date and a weight in ${kg ? "kilograms" : "grams"}`, "err"); return; }
   if (!Array.isArray(p.weights)) p.weights = [];
   const existing = p.weights.find(w => w.d === d);
   if (existing) existing.g = g; else p.weights.push({ d, g });
   p.weights.sort((a,b)=>String(a.d).localeCompare(String(b.d)));
-  logActivity(`&#9878; ${xe(p.n)} weighed ${g} g`);
+  logActivity(`&#9878; ${xe(p.n)} weighed ${xe(fmtWeight(g,p.species))}`);
   save();
   // The Save button is about to be destroyed (openDetail replaces this
   // whole modal's content), so the checkmark pulse has to actually paint
@@ -480,9 +486,29 @@ function saveWeight(pigId) {
 }
 
 // ── Herd / breeder identity (appears on certificates) ────────────────────────
+// Stored in the same cloud blob as the herd (herdDetails), so both devices
+// print the same certificate header. localStorage keeps a local copy so the
+// app still works offline; it is refreshed from the cloud on load/pull.
+const HERD_DETAIL_KEYS = ["herd", "breeder", "location", "contact"];
+function normaliseHerdDetails(o) {
+  const out = {};
+  if (o && typeof o === "object") HERD_DETAIL_KEYS.forEach(k => { if (typeof o[k] === "string" && o[k].trim()) out[k] = o[k].trim().slice(0, 120); });
+  return out;
+}
 function getHerdDetails() {
   try { return JSON.parse(localStorage.getItem("gp_herd_details") || "{}"); }
   catch(e) { return {}; }
+}
+// Cloud wins on a load/pull — except when the cloud has none yet but this
+// device does (first sync after this feature arrives): keep the local ones and
+// queue an upload.
+function adoptCloudHerdDetails(cloud) {
+  const fromCloud = normaliseHerdDetails(cloud && cloud.herdDetails);
+  if (Object.keys(fromCloud).length) {
+    try { localStorage.setItem("gp_herd_details", JSON.stringify(fromCloud)); } catch(e) {}
+  } else if (Object.keys(normaliseHerdDetails(getHerdDetails())).length) {
+    setTimeout(() => { if (typeof save === "function") save(); }, 0);
+  }
 }
 function openHerdDetails() {
   const h = getHerdDetails();
@@ -507,7 +533,8 @@ function saveHerdDetails() {
     location: document.getElementById("hd-loc").value.trim(),
     contact: document.getElementById("hd-contact").value.trim()
   };
-  try { localStorage.setItem("gp_herd_details", JSON.stringify(d)); } catch(e) {}
+  try { localStorage.setItem("gp_herd_details", JSON.stringify(normaliseHerdDetails(d))); } catch(e) {}
+  save();                                  // syncs to the cloud with everything else
   cov("ov-edit");
   toast("Herd details saved \u2713");
 }

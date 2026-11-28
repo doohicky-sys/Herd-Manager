@@ -1,6 +1,6 @@
 // ── Dashboard visualisations ──────────────────────────────────────────────────
 function captureSnapshot() {
-  const today = new Date().toISOString().slice(0,10);
+  const today = localISODate();
   // Deliberately NOT filtered by activeSpecies — this snapshot feeds the
   // historical herd-size chart, and it must track the same thing every day
   // regardless of which species tab happened to be open when it captured.
@@ -87,7 +87,7 @@ function svgArea(values, colour) {
   const py = v => h-pad - (v-min)*(h-2*pad)/span;
   const pts = values.map((v,i)=>`${px(i).toFixed(1)},${py(v).toFixed(1)}`).join(" ");
   const areaPts = `${pad},${h-pad} ${pts} ${(w-pad)},${h-pad}`;
-  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:64px;display:block">
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block">
     <polygon points="${areaPts}" fill="${colour}" opacity=".18"/>
     <polyline points="${pts}" fill="none" stroke="${colour}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
     <circle cx="${px(values.length-1).toFixed(1)}" cy="${py(values[values.length-1]).toFixed(1)}" r="3.2" fill="${colour}"/>
@@ -103,7 +103,7 @@ function svgBars(values, colour, labels) {
     return `<rect x="${(i*(bw+gap)).toFixed(1)}" y="${(h-12-bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2.5" fill="${colour}" opacity="${v?1:.25}"/>`;
   }).join("");
   const labs = labels ? labels.map((l,i)=>`<text x="${(i*(bw+gap)+bw/2).toFixed(1)}" y="${h-2}" font-size="7" text-anchor="middle" fill="currentColor" opacity=".55">${l}</text>`).join("") : "";
-  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:64px;display:block">${bars}${labs}</svg>`;
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block">${bars}${labs}</svg>`;
 }
 function lastMonths(n) {
   const out = [];
@@ -165,9 +165,9 @@ function svgLineBig(points, colour) {
   const line = points.map((p,i)=>`${px(i).toFixed(1)},${py(p.v).toFixed(1)}`).join(" ");
   const area = `${padL},${h-padB} ${line} ${(w-padR)},${h-padB}`;
   const grid = [0.25,0.5,0.75].map(f=>`<line x1="${padL}" y1="${(padT+(h-padT-padB)*f).toFixed(1)}" x2="${w-padR}" y2="${(padT+(h-padT-padB)*f).toFixed(1)}" stroke="currentColor" opacity=".12" stroke-width="1"/>`).join("");
-  const labels = points.map((p,i)=> (i%3===0||i===points.length-1) ? `<text x="${px(i).toFixed(1)}" y="${h-4}" font-size="8" text-anchor="middle" fill="currentColor" opacity=".55">${p.label}</text>` : "").join("");
+  const labels = points.map((p,i)=> (i===points.length-1 || (i%3===0 && points.length-1-i >= 3)) ? `<text x="${px(i).toFixed(1)}" y="${h-4}" font-size="8" text-anchor="${i===0?"start":i===points.length-1?"end":"middle"}" fill="currentColor" opacity=".55">${p.label}</text>` : "").join("");
   const endDot = `<circle cx="${px(points.length-1).toFixed(1)}" cy="${py(points[points.length-1].v).toFixed(1)}" r="3.6" fill="${colour}"/>`;
-  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:116px;display:block">
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block">
     ${grid}
     <polygon points="${area}" fill="${colour}" opacity=".15"/>
     <polyline points="${line}" fill="none" stroke="${colour}" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
@@ -263,7 +263,9 @@ function renderViz() {
     <div class="viz-card viz-tile-births">
       <div class="viz-cap">Births by month</div>
       ${svgBars(births, cssVar("--viz-births-ink"), months.map(m=>m.label))}
-    </div>`;
+    </div>
+    ${typeof nailInsightsHTML === "function" ? nailInsightsHTML(act) : ""}
+    ${typeof locationsSummaryHTML === "function" ? locationsSummaryHTML(act) : ""}`;
 }
 // ── Breed pill tints ─────────────────────────────────────────────────────────
 function breedTintClass(br) {

@@ -210,7 +210,7 @@ function renderSpotlight() {
   const pool = pigs.filter(isActiveInCurrentSpecies);
   if (!pool.length) { el.innerHTML = ""; return; }
   // Stable pick per day so it doesn't change on every render
-  const daySeed = new Date().toISOString().slice(0,10).split("-").join("");
+  const daySeed = localISODate().split("-").join("");
   const idx = parseInt(daySeed, 10) % pool.length;
   const p = pool[idx];
   const av = p.photo ? `<div class="av-wrap" data-photo-wrap><img data-pig-photo loading="lazy" decoding="async" width="56" height="56" src="${xe(p.photoThumb||p.photo)}" alt="Photo of ${xe(p.n)}"><div class="av photo-fail-note" style="${avStyle(p)}" hidden>${ini(p.n)}</div></div>` : `<div class="av" style="${avStyle(p)};width:100%;height:100%;font-size:18px">${ini(p.n)}</div>`;
@@ -285,6 +285,7 @@ function renderNeedsAttention() {
         action: "openDetail"
       };
     }),
+    ...(typeof nailAttentionItems === "function" ? nailAttentionItems(active) : []),
     ...healthDue.map(({p,entry,days}) => {
       const typeInfo = (typeof HEALTH_TYPES !== "undefined" && HEALTH_TYPES[entry.type]) || { label: "Health reminder" };
       const label = days > 1 ? `due in ${days} days` : days === 1 ? "due tomorrow" : days === 0 ? "due today" : `${Math.abs(days)} day${Math.abs(days)===1?"":"s"} overdue`;
@@ -388,6 +389,7 @@ function renderFilterChips() {
   const fr = document.getElementById("froan").value;
   const fa = document.getElementById("faltered").value;
   const fst = document.getElementById("fst").value;
+  const fl = (document.getElementById("floc")||{}).value || "";
   const q = document.getElementById("fsearch").value;
   const chips = [];
   if (q) chips.push({ label: `"${xe(q)}"`, clear: () => { document.getElementById("fsearch").value=""; renderGrid(); } });
@@ -395,6 +397,7 @@ function renderFilterChips() {
   if (fr) chips.push({ label: fr==="yes"?"Roan carrier":"Non-roan", clear: () => { document.getElementById("froan").value=""; renderGrid(); } });
   if (fa) chips.push({ label: fa==="yes"?"Altered":"Not altered", clear: () => { document.getElementById("faltered").value=""; renderGrid(); } });
   if (fst) chips.push({ label: fst==="stock"?"Stock":"For rehome", clear: () => { document.getElementById("fst").value=""; renderGrid(); } });
+  if (fl) chips.push({ label: fl==="__none" ? "Not housed" : xe((locationById(fl)||{name:"Location"}).name), clear: () => { document.getElementById("floc").value=""; renderGrid(); } });
   if (!chips.length) { el.innerHTML = ""; return; }
   window.__chipClears = chips.map(c => c.clear);
   el.innerHTML = chips.map((c,i) => `<span class="filter-chip">${c.label}<button onclick="window.__chipClears[${i}]()">&#10005;</button></span>`).join("");
@@ -408,7 +411,7 @@ function renderFilterChips() {
 // scrolling this list constantly while actually working. Edit the message
 // or the odds below any time — this is meant to be easy to change.
 function maybeShowHiddenNote() {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localISODate();
   let seenKey = "";
   try { seenKey = localStorage.getItem("gp_hidden_note_seen") || ""; } catch(e) {}
   if (seenKey === today) return "";
@@ -416,11 +419,14 @@ function maybeShowHiddenNote() {
   return `<div class="hidden-note" aria-hidden="true">You're doing amazingly, love you bubba &#128154;</div>`;
 }
 function renderGrid() {
-  if (!Array.isArray(pigs)) return;  const q = (document.getElementById("fsearch").value||"").toLowerCase();
+  if (!Array.isArray(pigs)) return;
+  if (typeof syncLocationFilterOptions === "function") syncLocationFilterOptions();
+  const q = (document.getElementById("fsearch").value||"").toLowerCase();
   const fs = document.getElementById("fsex").value;
   const fr = document.getElementById("froan").value;
   const fa = document.getElementById("faltered").value;
   const fst = document.getElementById("fst").value;
+  const fl = (document.getElementById("floc")||{}).value || "";
   const sort = (document.getElementById("fsort")||{value:"recent"}).value;
   const list = pigs.filter(p => {
     if (!isActiveInCurrentSpecies(p)) return false;
@@ -429,6 +435,8 @@ function renderGrid() {
     if (fr && p.r!==fr) return false;
     if (fa && (fa==="yes") !== !!p.altered) return false;
     if (fst && p.st!==fst) return false;
+    if (fl === "__none") { if (p.locationId) return false; }
+    else if (fl && p.locationId !== fl) return false;
     if (q && !(String(p.n||"")+" "+String(p.br||"")+" "+String(p.de||"")).toLowerCase().includes(q)) return false;
     return true;
   });
@@ -437,7 +445,7 @@ function renderGrid() {
   else if (sort==="old") list.sort((a,b)=>String(a.d||"9999").localeCompare(String(b.d||"9999")));
   // "recent" keeps natural array order (newest pigs are unshifted to the front)
   renderFilterChips();
-  const isUnfiltered = !q && !fs && !fr && !fst && !healthFilterIds;
+  const isUnfiltered = !q && !fs && !fr && !fst && !fl && !healthFilterIds;
   const noun = speciesNounPlural(activeSpecies);
   const emptyMsg = isUnfiltered
     ? `<div class="empty"><span class="empty-icon">${speciesConfig(activeSpecies).emoji}</span>No ${xe(noun)} added yet.<div class="empty-sub">Tap the &#65291; button to add your first one.</div></div>`
@@ -622,13 +630,13 @@ function openFilterSheet(){ renderFilterChipFields(); document.getElementById("o
 function closeFilterSheet(){ cov("ov-filter"); }
 function applyFilters(){ renderGrid(); updateFilterButton(); }
 function resetFilters(){
-  ["fsex","froan","faltered","fst"].forEach(id => { const el=document.getElementById(id); if (el) el.value=""; });
+  ["fsex","froan","faltered","fst","floc"].forEach(id => { const el=document.getElementById(id); if (el) el.value=""; });
   const s=document.getElementById("fsort"); if (s) s.value="recent";
   renderFilterChipFields();
   applyFilters();
 }
 function activeFilterCount(){
-  return ["fsex","froan","faltered","fst"].filter(id => (document.getElementById(id)||{}).value).length;
+  return ["fsex","froan","faltered","fst","floc"].filter(id => (document.getElementById(id)||{}).value).length;
 }
 function updateFilterButton(){
   const n = activeFilterCount();

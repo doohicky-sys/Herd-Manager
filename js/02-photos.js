@@ -28,6 +28,79 @@
 // on confirmed failure returns ok:false with no base64 fallback at all —
 // the caller decides what to show, and nothing silently corrupts saved
 // data with an embedded image pretending to be a URL.
+// ── Sign-in for uploads ──────────────────────────────────────────────────
+// /imgbb-upload now requires the same Supabase sign-in the rest of the app
+// uses (see functions/imgbb-upload.js). Returns null when there's no usable
+// session — e.g. offline with an expired token — so callers can say so plainly.
+async function uploadAuthHeader() {
+  const s = typeof authGetSession === "function" ? await authGetSession() : null;
+  if (!s || !s.access_token || s.stale) return null;
+  return { Authorization: `Bearer ${s.access_token}` };
+}
+
+// ── Shrink before upload ─────────────────────────────────────────────────
+// A modern phone photo is 3-12 MB (4000+ px). Uploading that over mobile data
+// is slow, risks the server's size cap, and ImgBB just serves a smaller copy
+// anyway. So every photo is scaled so its long edge is at most 1600 px and
+// re-encoded as JPEG (~150-400 KB) in the browser first. Photos that are
+// already small are left exactly as they are (no needless quality loss).
+// Accepts a File/Blob or a data: URL; resolves to { ok, dataUrl, shrunk, error }.
+const PHOTO_MAX_EDGE = 1600, PHOTO_QUALITY = 0.82;
+const PHOTO_KEEP_BYTES = 1500000;       // already-small JPEG/PNG/WebP at normal size: untouched
+const PHOTO_MAX_INPUT_BYTES = 40 * 1024 * 1024;
+function dataUrlToBlob(u) {
+  const m = /^data:([^;,]*)(;base64)?,([\s\S]*)$/.exec(u || "");
+  if (!m) return null;
+  try {
+    const bin = m[2] ? atob(m[3]) : decodeURIComponent(m[3]);
+    const a = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+    return new Blob([a], { type: m[1] || "image/jpeg" });
+  } catch (_) { return null; }
+}
+function blobToDataUrl(blob) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error("read failed")); r.readAsDataURL(blob); });
+}
+async function decodeImage(blob) {
+  if (typeof createImageBitmap === "function") {
+    try { return await createImageBitmap(blob, { imageOrientation: "from-image" }); } catch (_) { /* fall through */ }
+  }
+  return await new Promise((res, rej) => {                  // older browsers: <img> (applies EXIF rotation itself)
+    const url = URL.createObjectURL(blob), img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); res(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("decode failed")); };
+    img.src = url;
+  });
+}
+async function prepareImageForUpload(src) {
+  const blob = typeof src === "string" ? dataUrlToBlob(src) : src;
+  if (!blob) return { ok: false, error: "Couldn't read that image file." };
+  if (blob.type && !/^image\//.test(blob.type)) return { ok: false, error: "That file isn't a photo." };
+  if (blob.size > PHOTO_MAX_INPUT_BYTES) return { ok: false, error: "That photo is too large (over 40 MB)." };
+  let img;
+  try { img = await decodeImage(blob); }
+  catch (_) { return { ok: false, error: "This photo format isn't supported here — try a JPEG or PNG." }; }
+  const w = img.width || img.naturalWidth, h = img.height || img.naturalHeight;
+  const scale = Math.min(1, PHOTO_MAX_EDGE / Math.max(w, h));
+  const small = scale === 1 && blob.size <= PHOTO_KEEP_BYTES && /^image\/(jpeg|png|webp)$/.test(blob.type);
+  try {
+    if (small) return { ok: true, dataUrl: typeof src === "string" ? src : await blobToDataUrl(blob), shrunk: false };
+    const cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement("canvas"); canvas.width = cw; canvas.height = ch;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cw, ch);     // JPEG has no transparency
+    ctx.drawImage(img, 0, 0, cw, ch);
+    if (img.close) img.close();
+    const out = await new Promise(res => canvas.toBlob(res, "image/jpeg", PHOTO_QUALITY));
+    if (!out) return { ok: false, error: "Couldn't process that photo." };
+    // Never make a photo bigger: if re-encoding at the same size didn't help, keep the original.
+    if (scale === 1 && out.size >= blob.size && /^image\/(jpeg|png|webp)$/.test(blob.type)) {
+      return { ok: true, dataUrl: typeof src === "string" ? src : await blobToDataUrl(blob), shrunk: false };
+    }
+    return { ok: true, dataUrl: await blobToDataUrl(out), shrunk: true, width: cw, height: ch, bytes: out.size };
+  } catch (e) { return { ok: false, error: "Couldn't process that photo." }; }
+}
+
 async function uploadToImgBB(base64Str, _isRetry) {
   // Returns { ok, url, thumb, error }. ok:false means the upload genuinely
   // did not happen — url/thumb are omitted rather than silently substituted
@@ -35,13 +108,21 @@ async function uploadToImgBB(base64Str, _isRetry) {
   if (!base64Str || (!base64Str.startsWith("data:image") && !base64Str.startsWith("http")))
     return { ok: true, url: base64Str, thumb: base64Str };
   if (base64Str.startsWith("http")) return { ok: true, url: base64Str, thumb: base64Str };
+  // Old backups / the cleanup tool can hand us a huge embedded photo — shrink it
+  // here too, so every upload path benefits, not just the camera picker.
+  if (!_isRetry && base64Str.length > 2000000) {
+    const prep = await prepareImageForUpload(base64Str);
+    if (prep.ok) base64Str = prep.dataUrl;
+  }
   addLog("Uploading image via secure proxy...");
   const b64 = base64Str.split(",")[1];
   if (!b64) return { ok: false, error: "Couldn't read that image file." };
+  const auth = await uploadAuthHeader();
+  if (!auth) return { ok: false, error: "You're offline or signed out — photos upload once you're back online and signed in." };
   const form = new FormData();
   form.append("image", b64);
   try {
-    const r = await fetch("/imgbb-upload", { method: "POST", body: form });
+    const r = await fetch("/imgbb-upload", { method: "POST", headers: auth, body: form });
     let json;
     try { json = await r.json(); }
     catch(_) { throw new Error(`Server returned an unreadable response (HTTP ${r.status})`); }
@@ -54,7 +135,8 @@ async function uploadToImgBB(base64Str, _isRetry) {
     throw new Error(json.error?.message || `Upload failed (HTTP ${r.status})`);
   } catch(e) {
     addLog(`Image upload failed: ${e.message}${_isRetry ? "" : " — retrying once"}`);
-    if (!_isRetry) return uploadToImgBB(base64Str, true);
+    // A refused sign-in or a rejected file won't succeed on a second try.
+    if (!_isRetry && !/sign in|Only JPEG|too large|doesn't look like/i.test(e.message)) return uploadToImgBB(base64Str, true);
     return { ok: false, error: e.message };
   }
 }
@@ -72,6 +154,8 @@ async function optimisePhotos() {
     confirmLabel: "Optimise"
   });
   if (!go) return;
+  const auth = await uploadAuthHeader();
+  if (!auth) { toast("Sign in (and get online) first \u2014 photo optimising needs your login.", "err", 5000); return; }
   let done = 0, shrunk = 0, failed = 0;
   const processOne = async (p) => {
     try {
@@ -81,7 +165,7 @@ async function optimisePhotos() {
       // to ImgBB with the server-side key attached.
       const r = await fetch("/imgbb-upload", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...auth },
         body: JSON.stringify({ image: p.photo }) // URL source — ImgBB fetches it server-side
       });
       const json = await r.json();

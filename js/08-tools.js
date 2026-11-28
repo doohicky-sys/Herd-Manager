@@ -49,6 +49,11 @@ function printHerdSheet() {
   const active = pigs.filter(isActiveInCurrentSpecies);
   const cfgP = speciesConfig(activeSpecies);
   const showRoan = speciesHasTrait(activeSpecies, "roan");
+  const showLoc = typeof locationsForSpecies === "function" && (locationsForSpecies(activeSpecies).length > 0 || active.some(p => p.locationId));
+  const locCell = p => {
+    if (!p.locationId || !locationById(p.locationId)) return "&mdash;";
+    return xe(locationLabel(p.locationId, p.levelId)) + (p.cell ? ` (col ${p.cell.x+1}, row ${p.cell.y+1})` : "");
+  };
   const rows = active.map(p => `<tr>
     <td>${xe(p.n)}</td>
     <td>${sexLabel(p)}</td>
@@ -56,6 +61,7 @@ function printHerdSheet() {
     <td>${getAge(p.d)}</td>
     ${showRoan ? `<td>${p.r==="yes"?"Roan":"&mdash;"}</td>` : ""}
     <td>${p.st==="stock"?"Stock":"For rehome"}</td>
+    ${showLoc ? `<td>${locCell(p)}</td>` : ""}
   </tr>`).join("");
   const html = `<!DOCTYPE html><html><head><title>${xe(cfgP.labelPlural)} Quick Reference</title>
   <style>
@@ -69,7 +75,7 @@ function printHerdSheet() {
   </style></head><body>
   <h1>${xe(cfgP.labelPlural)} &mdash; Quick Reference</h1>
   <p>Printed ${new Date().toLocaleDateString()} &middot; ${active.length} active ${active.length===1?xe(speciesNoun(activeSpecies)):xe(speciesNounPlural(activeSpecies))}</p>
-  <table><thead><tr><th>Name</th><th>Sex</th><th>Breed</th><th>Age</th>${showRoan?"<th>Roan</th>":""}<th>Status</th></tr></thead>
+  <table><thead><tr><th>Name</th><th>Sex</th><th>Breed</th><th>Age</th>${showRoan?"<th>Roan</th>":""}<th>Status</th>${showLoc?"<th>Location</th>":""}</tr></thead>
   <tbody>${rows}</tbody></table>
   </body></html>`;
   const w = window.open("", "_blank");
@@ -83,11 +89,11 @@ function doExport() {
   // FIXED: previously exported ONLY `pigs`, silently leaving out the
   // activity log and the snapshot history behind the dashboard charts — so
   // restoring from a backup would quietly lose both, with no warning.
-  const payload = { pigs, pairings, activity, snapshots, locations, exportedAt: new Date().toISOString(), appVersion: typeof APP_VERSION !== "undefined" ? APP_VERSION : "" };
+  const payload = { pigs, pairings, activity, snapshots, locations, herdDetails: getHerdDetails(), exportedAt: new Date().toISOString(), appVersion: typeof APP_VERSION !== "undefined" ? APP_VERSION : "" };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `herd-backup-${new Date().toISOString().slice(0,10)}.json`;
+  a.download = `herd-backup-${localISODate()}.json`;
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   URL.revokeObjectURL(a.href);
   addLog(`Exported ${pigs.length} animals, ${activity.length} activity entries, ${snapshots.length} snapshots`);
@@ -99,6 +105,67 @@ function doExport() {
 // backup from injecting markup or script into inline event handlers.
 const SAFE_ID = /^[A-Za-z0-9_-]{1,40}$/;
 function newId() { return `p${Date.now()}${Math.random().toString(36).slice(2,7)}`; }
+const isoDay = v => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v)) ? v.slice(0,10) : "";
+const safeId = v => SAFE_ID.test(String(v||"")) ? String(v) : "";
+const numIn = (v, lo, hi, dflt) => { const n = parseInt(v,10); return isNaN(n) ? dflt : Math.max(lo, Math.min(hi, n)); };
+function sanitiseHealthLog(arr) {
+  if (!Array.isArray(arr)) return [];
+  const types = (typeof HEALTH_TYPES !== "undefined") ? HEALTH_TYPES : {};
+  return arr.slice(0,500).filter(h => h && isoDay(h.d) && types[h.type]).map(h => ({
+    id: safeId(h.id) || `hl${Date.now()}${Math.random().toString(36).slice(2,6)}`,
+    d: isoDay(h.d), type: h.type,
+    note: typeof h.note === "string" ? h.note.slice(0,1000) : "",
+    reminderDate: isoDay(h.reminderDate) || null
+  }));
+}
+function sanitiseLocation(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const species = (typeof raw.species === "string" && SPECIES_CONFIG[raw.species]) ? raw.species : DEFAULT_SPECIES;
+  const levels = (Array.isArray(raw.levels) ? raw.levels : []).slice(0,30).map(l => ({
+    id: safeId(l && l.id) || `lvl${Date.now()}${Math.random().toString(36).slice(2,6)}`,
+    name: typeof (l && l.name) === "string" ? l.name.slice(0,60) : "Main",
+    // Legacy (pre-v46.4) backups carry cells; kept so repairLocations() can
+    // migrate them. Current backups have none and this stays empty.
+    cells: (Array.isArray(l && l.cells) ? l.cells : []).slice(0,400).map(c => ({
+      id: safeId(c && c.id) || `c${Math.random().toString(36).slice(2,8)}`,
+      x: numIn(c && c.x,0,19,0), y: numIn(c && c.y,0,19,0),
+      // pigId is what actually places an animal on the grid (see openLocationCellMenu)
+      ...(safeId(c && c.pigId) ? { pigId: safeId(c.pigId) } : {})
+    }))
+  }));
+  return {
+    id: safeId(raw.id) || `loc${Date.now()}${Math.random().toString(36).slice(2,6)}`,
+    species,
+    name: typeof raw.name === "string" ? raw.name.slice(0,120) : "Unnamed",
+    type: (typeof LOCATION_TYPES !== "undefined" && LOCATION_TYPES[raw.type]) ? raw.type : "other",
+    cols: numIn(raw.cols,1,20,4), rows: numIn(raw.rows,1,20,4),
+    levels
+  };
+}
+function sanitisePairing(raw) {
+  if (!raw || typeof raw !== "object" || !safeId(raw.femaleId) || !safeId(raw.maleId) || !isoDay(raw.pairedDate)) return null;
+  return {
+    id: safeId(raw.id) || `pr${Date.now()}${Math.random().toString(36).slice(2,6)}`,
+    species: (typeof raw.species === "string" && SPECIES_CONFIG[raw.species]) ? raw.species : DEFAULT_SPECIES,
+    femaleId: safeId(raw.femaleId), maleId: safeId(raw.maleId),
+    pairedDate: isoDay(raw.pairedDate),
+    status: ["active","born","ended"].includes(raw.status) ? raw.status : "ended",
+    outcomeDate: isoDay(raw.outcomeDate) || null,
+    notes: typeof raw.notes === "string" ? raw.notes.slice(0,1000) : ""
+  };
+}
+// Activity text is stored as HTML (it carries inline icon SVGs). Imported text
+// can't be trusted, so ALL tags are stripped — names were already entity-
+// escaped when the entry was written, so nothing readable is lost except icons.
+function sanitiseActivity(arr) {
+  return arr.slice(0,200).filter(a => a && typeof a.text === "string")
+    .map(a => ({ text: a.text.replace(/<[^>]*>/g,"").slice(0,300), ts: isNaN(new Date(a.ts)) ? new Date().toISOString() : new Date(a.ts).toISOString() }));
+}
+function sanitiseSnapshots(arr) {
+  return arr.slice(-400).filter(x => x && isoDay(x.d)).map(x => ({
+    d: isoDay(x.d), a: numIn(x.a,0,100000,0), s: numIn(x.s,0,100000,0), b: numIn(x.b,0,100000,0), p: numIn(x.p,0,100000,0)
+  }));
+}
 function sanitisePig(raw) {
   const str = (v, max=2000) => typeof v === "string" ? v.slice(0, max) : "";
   const url = v => (typeof v === "string" && /^https?:\/\//.test(v)) ? v.slice(0, 500) : "";
@@ -112,9 +179,9 @@ function sanitisePig(raw) {
     de: str(raw.de, 500),
     notes: str(raw.notes, 4000),
     rel: str(raw.rel, 1000),
-    r: raw.r === "yes" ? "yes" : "no",
     st: raw.st === "rehome" ? "rehome" : "stock",
     species: (typeof raw.species === "string" && SPECIES_CONFIG[raw.species]) ? raw.species : DEFAULT_SPECIES,
+    altered: !!raw.altered,
     dead: !!raw.dead,
     rehomed: !!raw.rehomed,
     photo: url(raw.photo) || (typeof raw.photo === "string" && raw.photo.startsWith("data:image") ? raw.photo : ""),
@@ -129,6 +196,17 @@ function sanitisePig(raw) {
       .filter(f => f && SAFE_ID.test(f.pigId || ""))
       .map(f => ({ pigId: f.pigId, relation: str(f.relation, 40) })) : []
   };
+  // Roan is only a real trait for some species (see saveEdit in 10-profile.js)
+  if (speciesHasTrait(out.species, "roan")) out.r = raw.r === "yes" ? "yes" : "no";
+  if (safeId(raw.locationId)) {
+    out.locationId = safeId(raw.locationId);
+    if (safeId(raw.levelId)) out.levelId = safeId(raw.levelId);
+    if (raw.cell && Number.isInteger(raw.cell.x) && Number.isInteger(raw.cell.y)) out.cell = { x: numIn(raw.cell.x,0,19,0), y: numIn(raw.cell.y,0,19,0) };
+  }
+  if (Array.isArray(raw.locHistory)) out.locHistory = raw.locHistory.slice(-30).filter(h => h && isoDay(h.d)).map(h => ({
+    d: isoDay(h.d), from: typeof h.from === "string" ? h.from.slice(0,120) : "", to: typeof h.to === "string" ? h.to.slice(0,120) : ""
+  }));
+  if (Array.isArray(raw.healthLog)) out.healthLog = sanitiseHealthLog(raw.healthLog);
   if (raw.deleted) { out.deleted = true; out.deletedAt = iso(raw.deletedAt) || new Date().toISOString(); }
   if (raw.deadAt) out.deadAt = iso(raw.deadAt);
   if (raw.photoOpt) out.photoOpt = 1;
@@ -166,15 +244,16 @@ async function handleImportFile(e) {
       // this fix — still fully supported so nothing you've already
       // downloaded stops working), or the new full-backup object that also
       // carries activity and snapshot history.
-      let rawPigs, importedPairings = null, importedActivity = null, importedSnapshots = null, importedLocations = null;
+      let rawPigs, importedPairings = null, importedActivity = null, importedSnapshots = null, importedLocations = null, importedHerdDetails = null;
       if (Array.isArray(data)) {
         rawPigs = data;
       } else if (data && typeof data === "object" && Array.isArray(data.pigs)) {
         rawPigs = data.pigs;
-        if (Array.isArray(data.pairings)) importedPairings = data.pairings;
-        if (Array.isArray(data.activity)) importedActivity = data.activity;
-        if (Array.isArray(data.snapshots)) importedSnapshots = data.snapshots;
-        if (Array.isArray(data.locations)) importedLocations = data.locations;
+        if (Array.isArray(data.pairings)) importedPairings = data.pairings.map(sanitisePairing).filter(Boolean);
+        if (Array.isArray(data.activity)) importedActivity = sanitiseActivity(data.activity);
+        if (Array.isArray(data.snapshots)) importedSnapshots = sanitiseSnapshots(data.snapshots);
+        if (Array.isArray(data.locations)) importedLocations = data.locations.map(sanitiseLocation).filter(Boolean);
+        if (data.herdDetails && typeof data.herdDetails === "object") importedHerdDetails = data.herdDetails;
       } else {
         throw new Error("Not a valid herd backup file");
       }
@@ -209,11 +288,13 @@ async function handleImportFile(e) {
       // activity/snapshot history.
       try {
         const backup = JSON.stringify({ pigs, pairings, activity, snapshots, locations });
-        localStorage.setItem("gp_pre_import_backup", backup);
+        // (No second copy in localStorage any more — it doubled the storage
+        // the app uses, the exact quota problem the downloaded file avoids.)
+        try { localStorage.removeItem("gp_pre_import_backup"); } catch(_) {}
         const blob = new Blob([backup], { type: "application/json" });
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
-        a.download = `herd-backup-before-import-${new Date().toISOString().slice(0,10)}.json`;
+        a.download = `herd-backup-before-import-${localISODate()}.json`;
         a.click(); URL.revokeObjectURL(a.href);
         addLog("Pre-import backup downloaded");
       } catch(be) { addLog(`Pre-import backup failed: ${be.message}`); }
@@ -225,6 +306,11 @@ async function handleImportFile(e) {
       if (importedActivity) activity = importedActivity;
       if (importedSnapshots) snapshots = importedSnapshots;
       if (importedLocations) locations = importedLocations;
+  if (typeof importedHerdDetails === "object" && importedHerdDetails) {
+    const hd = normaliseHerdDetails(importedHerdDetails);
+    if (Object.keys(hd).length) { try { localStorage.setItem("gp_herd_details", JSON.stringify(hd)); } catch(e) {} }
+  }
+  if (typeof repairLocations === "function") repairLocations();
       save(); renderAll(); hideLoader();
       const extras = [];
       if (importedActivity) extras.push(`${importedActivity.length} activity entries`);

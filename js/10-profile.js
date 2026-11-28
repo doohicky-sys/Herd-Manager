@@ -171,7 +171,7 @@ function openDetail(id) {
         ${(function(){ const lw = latestWeight(p); return lw ? `
         <div class="pf-vital">
           <div class="pf-vital-label">Weight</div>
-          <div class="pf-vital-value">${xe(lw.g)}g</div>
+          <div class="pf-vital-value">${xe(fmtWeightShort(lw.g,p.species))}</div>
         </div>` : ""; })()}
       </div>
       <!-- Only genuine STATUS gets a coloured pill, so colour keeps meaning -->
@@ -190,18 +190,28 @@ function openDetail(id) {
       ${p.notes?`<div class="ig-row"><span class="ig-key">Notes</span><span class="ig-val">${xe(p.notes)}</span></div>`:""}
       ${(!p.family||!p.family.length)&&p.rel?`<div class="ig-row"><span class="ig-key">Relations (legacy)</span><span class="ig-val">${xe(p.rel)}</span></div>`:""}
       ${(function(){
-        if (!p.locationId) return `<div class="ig-row"><span class="ig-key">Location</span><span class="ig-val" style="color:var(--text3)">Not assigned</span></div>`;
-        const loc = typeof locationById === "function" ? locationById(p.locationId) : null;
-        if (!loc) return "";
-        const lvl = typeof levelById === "function" ? levelById(loc, p.levelId) : null;
-        const lvlBit = (lvl && ensureLocationLevels(loc).length > 1) ? ` &middot; ${xe(lvl.name)}` : "";
-        return `<div class="ig-row"><span class="ig-key">Location</span><span class="ig-val">${xe(loc.name)}${lvlBit}</span></div>`;
+        const canAssign = typeof locationsForSpecies === "function" && locationsForSpecies(p.species).length > 0;
+        if (!p.locationId && !canAssign) return "";
+        let val = `<span style="color:var(--text3)">Not assigned</span>`;
+        if (p.locationId) {
+          const loc = locationById(p.locationId);
+          if (!loc) return "";
+          const lvl = levelById(loc, p.levelId);
+          const lvlBit = (lvl && ensureLocationLevels(loc).length > 1) ? ` &middot; ${xe(lvl.name)}` : "";
+          const sq = p.cell ? ` &middot; column ${p.cell.x+1}, row ${p.cell.y+1}` : "";
+          val = `${xe(loc.name)}${lvlBit}${sq}`;
+        }
+        const last = Array.isArray(p.locHistory) && p.locHistory.length ? p.locHistory[p.locHistory.length-1] : null;
+        return `<div class="ig-row"><span class="ig-key">Location</span><span class="ig-val">${val} <button type="button" class="btn btnsm" style="margin-left:8px" onclick="openLocationChange('${xe(p.id)}')">${p.locationId ? "Change" : "Assign"}</button></span></div>`
+          + (last ? `<div class="ig-row"><span class="ig-key">Last move</span><span class="ig-val" style="color:var(--text2)">${xe(last.d)} &middot; ${last.from ? xe(last.from) : "not housed"} &rarr; ${last.to ? xe(last.to) : "unassigned"}</span></div>` : "");
       })()}
     </div>
 
     ${showRhCard ? accordionSection("Rehoming", rhCardHTML(p), true) : ""}
 
-    ${accordionSection("Weight", weightCardHTML(p), false, latestWeight(p) ? `${xe(latestWeight(p).g)}g` : "")}
+    ${accordionSection("Weight", weightCardHTML(p), false, latestWeight(p) ? xe(fmtWeightShort(latestWeight(p).g,p.species)) : "")}
+
+    ${typeof nailCardHTML === "function" ? accordionSection("Nails", nailCardHTML(p), false, nailBadge(p)) : ""}
 
     ${accordionSection("Health log", healthCardHTML(p), false, healthLogFor(p).length ? `${healthLogFor(p).length}` : "")}
 
@@ -225,7 +235,7 @@ function openDetail(id) {
 function toggleDead(id) {
   const p = pigs.find(x=>x.id===id); if (!p) return;
   const prev = { dead: p.dead, rehomed: p.rehomed, deadAt: p.deadAt };
-  p.dead=!p.dead; if(p.dead){ p.rehomed=false; p.deadAt = new Date().toISOString().slice(0,10); } else { delete p.deadAt; }
+  p.dead=!p.dead; if(p.dead){ p.rehomed=false; p.deadAt = localISODate(); } else { delete p.deadAt; }
   logActivity(p.dead ? `&#127752; ${xe(p.n)} marked as passed` : `${xe(p.n)} marked as alive again`);
   save(); cov("ov-detail"); renderAll();
   toastUndo(p.dead ? `${p.n} marked as passed` : `${p.n} marked as alive`, () => {
@@ -245,7 +255,7 @@ function toggleRehomed(id) {
 function lrHTML(i, l, species) {
   l = l||{};
   const cfg = speciesConfig(species);
-  const offspringWord = cfg.gestation && cfg.gestation.avg > 100 ? "foals" : "young"; // horses essentially always have single births; "pups"/"kits" style wording doesn't fit them, so this reads generically rather than assuming a multi-birth litter
+  const offspringWord = cfg.youngWord || "young"; // horses essentially always have single births; "pups"/"kits" style wording doesn't fit them, so this reads generically rather than assuming a multi-birth litter
   return `<div class="le" id="lr${i}">
     <div class="ln">Litter ${i+1} <button class="btn btnd btnsm" style="float:right;height:22px;padding:0 7px;font-size:11px" onclick="rmLitter(${i})">Remove</button></div>
     <div class="twocol" style="margin-top:7px">
@@ -313,6 +323,7 @@ function openEdit(id) {
         <option value="rehome"${p.st==="rehome"?" selected":""}>For rehome</option>
       </select></div>
     </div>
+    ${(typeof locationFieldsHTML === "function" && (locationsForSpecies(p.species).length || p.locationId)) ? locationFieldsHTML(p, "eloc") : ""}
     <div class="f"><label>Notes</label><textarea id="eno">${xe(p.notes||"")}</textarea></div>
     ${p.s==="female"?`
     <div style="display:flex;align-items:center;justify-content:space-between;margin:10px 0 8px">
@@ -329,36 +340,35 @@ function openEdit(id) {
 }
 
 async function handlePhoto(id) {
-  const f = document.getElementById(`pfi${id}`).files[0]; if (!f) return;
+  const input = document.getElementById(`pfi${id}`);
+  const f = input.files[0]; if (!f) return;
   const drop = document.getElementById(`pdrop${id}`);
-  // Show uploading overlay
-  drop.innerHTML += `<div class="uploading">Uploading&#8230;</div>`;
-  const reader = new FileReader();
-  reader.onload = async e => {
-    const res = await uploadToImgBB(e.target.result);
-    const p = pigs.find(x=>x.id===id);
-    if (res.ok) {
-      if (p) { p.photo = res.url; p.photoThumb = res.thumb; save(); }
-      drop.innerHTML = `<img height="120" src="${res.url}" alt="photo">`;
-    } else {
-      // FIXED: this used to silently save the raw photo data itself as if
-      // it were a real hosted URL, which made the photo look correct on
-      // screen while nothing had actually reached ImgBB — checking there
-      // directly would show it was never uploaded, and the huge embedded
-      // image data could itself push local storage toward its limit. Now
-      // the failure is shown plainly instead, with nothing written to the
-      // animal's record, so a real photo can be tried again rather than a
-      // broken one being silently accepted.
-      drop.innerHTML = `${icon("camera",26)}<span>Tap to add photo</span>`;
-      toast(`Photo upload failed: ${res.error || "unknown error"} — please try again`, "err", 6000);
-    }
-  };
-  reader.readAsDataURL(f);
+  const idle = `${icon("camera",26)}<span>Tap to add photo</span>`;
+  drop.innerHTML += `<div class="uploading">Preparing&#8230;</div>`;
+  // Shrink in the browser first (long edge 1600 px, JPEG): phone photos are
+  // 3-12 MB, which is slow on mobile data and can trip the server's size cap.
+  const prep = await prepareImageForUpload(f);
+  input.value = "";                       // so choosing the same file again still fires onchange
+  if (!prep.ok) { drop.innerHTML = idle; toast(prep.error, "err", 6000); return; }
+  drop.querySelectorAll(".uploading").forEach(u => u.textContent = "Uploading\u2026");
+  const res = await uploadToImgBB(prep.dataUrl);
+  const p = pigs.find(x=>x.id===id);
+  if (res.ok) {
+    if (p) { p.photo = res.url; p.photoThumb = res.thumb; save(); }
+    drop.innerHTML = `<img height="120" src="${xe(res.url)}" alt="photo">`;
+  } else {
+    // Failure is shown plainly and nothing is written to the animal's record
+    // (it used to silently save the raw photo data as if it were a hosted URL).
+    drop.innerHTML = idle;
+    toast(`Photo upload failed: ${res.error || "unknown error"} \u2014 please try again`, "err", 6000);
+  }
 }
 
 function addLitter() {
   const ll = document.getElementById("llist");
-  const count = ll.querySelectorAll(".le").length;
+  // Next free index = highest existing + 1 (a plain count collides with an
+  // existing id after a removal, giving two rows the same element ids).
+  const count = [...ll.querySelectorAll(".le")].reduce((m,el) => Math.max(m, parseInt(el.id.replace("lr",""),10)+1), 0);
   const editingPig = pigs.find(x=>x.id===editId);
   const d = document.createElement("div"); d.innerHTML = lrHTML(count,{},editingPig&&editingPig.species);
   ll.appendChild(d.firstChild);
@@ -386,13 +396,22 @@ function saveEdit(id) {
   if (p.s==="female") {
     const rows = document.querySelectorAll("#llist .le");
     const prevCount = (p.litters||[]).length;
-    p.litters = Array.from(rows).map((_,i) => ({
-      date:  (document.getElementById(`ld${i}`)||{value:""}).value,
-      size:  (document.getElementById(`ls${i}`)||{value:""}).value,
-      notes: (document.getElementById(`ln${i}`)||{value:""}).value
-    }));
+    // Each row keeps the index it was created with (id "lr<i>"), which is NOT
+    // its position once an earlier litter has been removed — read by the row's
+    // own index, not by array position.
+    p.litters = Array.from(rows).map(row => {
+      const i = row.id.replace("lr","");
+      return {
+        date:  (document.getElementById(`ld${i}`)||{value:""}).value,
+        size:  (document.getElementById(`ls${i}`)||{value:""}).value,
+        notes: (document.getElementById(`ln${i}`)||{value:""}).value
+      };
+    });
     if (p.litters.length > prevCount) litterAdded = true;
   }
+  // Location (only present on the form when locations exist); applies a move
+  // only if something actually changed.
+  if (typeof applyLocationFields === "function" && document.getElementById("elocloc")) applyLocationFields(id, readLocationFields("eloc"));
   // Apply staged family changes (bidirectional link/unlink)
   let famChanged = false;
   famPendingRemoves.forEach(otherId => { unlinkFamily(id, otherId); famChanged = true; });

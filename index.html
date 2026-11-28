@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Herd Manager</title>
-<link rel="stylesheet" href="style.css?v=46.1">
-<link rel="manifest" href="manifest.webmanifest?v=46.1">
+<link rel="stylesheet" href="style.css?v=46.9">
+<link rel="manifest" href="manifest.webmanifest?v=46.9">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1c1c1e" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -164,6 +164,7 @@
       <select id="froan" class="sr-only-select" tabindex="-1" aria-hidden="true"><option value="">All roan status</option><option value="yes">Roan carrier</option><option value="no">Non-roan</option></select>
       <select id="faltered" class="sr-only-select" tabindex="-1" aria-hidden="true"><option value="">All animals</option><option value="yes">Altered</option><option value="no">Not altered</option></select>
       <select id="fst" class="sr-only-select" tabindex="-1" aria-hidden="true"><option value="">All status</option><option value="stock">Stock</option><option value="rehome">For rehome</option></select>
+      <select id="floc" class="sr-only-select" tabindex="-1" aria-hidden="true"><option value="">Anywhere</option></select>
       <select id="fsort" class="sr-only-select" tabindex="-1" aria-hidden="true"><option value="recent">Recently added</option><option value="name">Name A&ndash;Z</option><option value="young">Youngest first</option><option value="old">Oldest first</option></select>
     </div>
     <div class="filter-chips" id="filter-chips"></div>
@@ -297,6 +298,10 @@
       <label id="fst-label">Herd status</label>
       <div class="fs-chips" id="fst-chips" role="radiogroup" aria-labelledby="fst-label"></div>
     </div>
+    <div class="fs-field" id="floc-field" style="display:none">
+      <label id="floc-label">Location</label>
+      <div class="fs-chips" id="floc-chips" role="radiogroup" aria-labelledby="floc-label"></div>
+    </div>
     <div class="fs-field">
       <label id="fsort-label">Sort by</label>
       <div class="fs-chips" id="fsort-chips" role="radiogroup" aria-labelledby="fsort-label"></div>
@@ -311,21 +316,22 @@
 
 <div id="print-sheet"></div>
 
-<script src="js/00-auth.js?v=46.1"></script>
-<script src="js/01-core.js?v=46.1"></script>
-<script src="js/02-photos.js?v=46.1"></script>
-<script src="js/03-storage.js?v=46.1"></script>
-<script src="js/04-family.js?v=46.1"></script>
-<script src="js/05-bulk.js?v=46.1"></script>
-<script src="js/06-features.js?v=46.1"></script>
-<script src="js/12-pairings.js?v=46.1"></script>
-<script src="js/13-health.js?v=46.1"></script>
-<script src="js/14-locations.js?v=46.1"></script>
-<script src="js/07-dashboard.js?v=46.1"></script>
-<script src="js/08-tools.js?v=46.1"></script>
-<script src="js/09-render.js?v=46.1"></script>
-<script src="js/10-profile.js?v=46.1"></script>
-<script src="js/11-app.js?v=46.1"></script>
+<script src="js/00-auth.js?v=46.9"></script>
+<script src="js/01-core.js?v=46.9"></script>
+<script src="js/02-photos.js?v=46.9"></script>
+<script src="js/03-storage.js?v=46.9"></script>
+<script src="js/04-family.js?v=46.9"></script>
+<script src="js/05-bulk.js?v=46.9"></script>
+<script src="js/06-features.js?v=46.9"></script>
+<script src="js/12-pairings.js?v=46.9"></script>
+<script src="js/13-health.js?v=46.9"></script>
+<script src="js/14-locations.js?v=46.9"></script>
+<script src="js/15-nails.js?v=46.9"></script>
+<script src="js/07-dashboard.js?v=46.9"></script>
+<script src="js/08-tools.js?v=46.9"></script>
+<script src="js/09-render.js?v=46.9"></script>
+<script src="js/10-profile.js?v=46.9"></script>
+<script src="js/11-app.js?v=46.9"></script>
 <script>
 // ── Service worker update detection ──────────────────────────────────────
 // Real bug this fixes: a service worker only checks for updates to ITSELF
