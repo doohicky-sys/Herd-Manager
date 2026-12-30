@@ -1,6 +1,6 @@
 const {JSDOM}=require('jsdom'); const fs=require('fs'); const path=require('path');
 const ROOT=path.resolve(__dirname,'..');
-const ORDER=['00-auth','01-core','02-photos','03-storage','04-family','05-bulk','06-features','12-pairings','13-health','14-locations','15-nails','07-dashboard','08-tools','09-render','10-profile','11-app'];
+const ORDER=['00-auth','01-core','02-photos','03-storage','04-family','05-bulk','06-features','12-pairings','13-health','14-locations','15-nails','16-safety','07-dashboard','08-tools','09-render','10-profile','11-app'];
 exports.boot=async function({local={}, cloud=null, online=true, session='valid'}={}){
   let html=fs.readFileSync(ROOT+'/index.html','utf8').replace(/<script[\s\S]*?<\/script>/g,'');
   const dom=new JSDOM(html,{url:'http://localhost/',runScripts:'dangerously',pretendToBeVisual:true});
@@ -8,6 +8,7 @@ exports.boot=async function({local={}, cloud=null, online=true, session='valid'}
   w.matchMedia=w.matchMedia||(()=>({matches:false,addEventListener(){},removeEventListener(){}}));
   w.HTMLCanvasElement.prototype.getContext=()=>null;
   w.scrollTo=()=>{};
+  { const fdb=require('fake-indexeddb'); w.indexedDB=new fdb.IDBFactory(); w.IDBKeyRange=fdb.IDBKeyRange; }   // jsdom has no IndexedDB; a fresh one per boot
   const server={row: cloud?{id:1,data:cloud.data,updated_at:cloud.updated_at||'2026-01-01T00:00:00Z',rev:cloud.rev??1}:null, writes:[], refreshes:0, authFail:null};
   for (const [k,v] of Object.entries(local)) w.localStorage.setItem(k,typeof v==='string'?v:JSON.stringify(v));
   const now=Math.floor(Date.now()/1000);

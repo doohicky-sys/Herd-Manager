@@ -201,7 +201,11 @@ async function purgePig(id) {
   logActivity(`${xe(p?.n||("A "+speciesNoun(p?.species)))} was permanently deleted`);
   save(); renderTrash(); renderAll();
 }
-function autoPurgeTrash() {
+// quiet=true is used at app start, BEFORE the cloud copy has been read: it must
+// only touch this device (saveLocal), never mark it "has unsynced changes" or
+// queue an upload — a stale device purging its old bin used to look exactly
+// like real edits and uploaded its out-of-date copy (see CHANGELOG v46.10).
+function autoPurgeTrash(quiet) {
   const cutoff = Date.now() - 30*86400000;
   const stale = pigs.filter(p=>p.deleted && new Date(p.deletedAt||0).getTime() < cutoff);
   if (!stale.length) return;
@@ -209,7 +213,7 @@ function autoPurgeTrash() {
   pigs = pigs.filter(p=>!ids.has(p.id));
   pigs.forEach(other => { if (Array.isArray(other.family)) other.family = other.family.filter(f=>!ids.has(f.pigId)); });
   addLog(`Auto-purged ${stale.length} pig(s) from the bin (30+ days)`);
-  save();
+  if (quiet) saveLocal(); else save();
 }
 
 // ── Data health check (tappable worklist) ────────────────────────────────────

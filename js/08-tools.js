@@ -27,7 +27,7 @@ function renderActivityList() {
   el.innerHTML = activity.length
     ? activity.slice(0,40).map(a => `<div class="activity-item">
         <div class="activity-dot"></div>
-        <div class="activity-text">${a.text}</div>
+        <div class="activity-text">${cleanActivityText(a.text)}</div>
         <div class="activity-time">${timeAgo(a.ts)}</div>
       </div>`).join("")
     : `<div class="milestones-empty">No activity recorded yet.</div>`;
@@ -324,4 +324,11 @@ async function handleImportFile(e) {
   };
   reader.readAsText(file);
   e.target.value = "";
+}
+
+// Entries written by the old merging bug look like "svg xmlns=... > Name's profile
+// was updated" (the icon's markup leaked into the text). Hide that prefix; new
+// entries are no longer written that way (see logActivity).
+function cleanActivityText(t) {
+  return String(t).replace(/^svg\s+xmlns=[^>]*>\s*/, "");
 }

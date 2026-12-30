@@ -1,4 +1,4 @@
-const APP_VERSION = "v46.9";
+const APP_VERSION = "v46.10";
 // Local calendar date as YYYY-MM-DD. toISOString() converts to UTC first, so in
 // British Summer Time anything before 01:00 reported *yesterday*, and a local
 // midnight date round-tripped through it came back a day early (due dates).
@@ -946,7 +946,8 @@ async function cloudRead() {
     lastKnownRev = typeof res[0].rev === "number" ? res[0].rev : null;
     const d = res[0].data;
     // Backward compatible: older saves stored a plain pigs array directly
-    if (Array.isArray(d)) return { pigs: d, pairings: [], activity: [], locations: null, herdDetails: null };
+    if (Array.isArray(d)) { lastSeenCloudPigCount = d.length; return { pigs: d, pairings: [], activity: [], locations: null, herdDetails: null }; }
+    lastSeenCloudPigCount = Array.isArray(d.pigs) ? d.pigs.length : null;
     return {
       pigs: Array.isArray(d.pigs) ? d.pigs : [],
       pairings: Array.isArray(d.pairings) ? d.pairings : [],
@@ -965,6 +966,14 @@ async function cloudRead() {
 
 let lastPayloadSig = "";
 function payloadSig(s){ let h=0; for(let i=0;i<s.length;i++){h=(h*31+s.charCodeAt(i))|0;} return `${s.length}:${h}`; }
+// How many animals the cloud copy held the last time this device read or wrote
+// it. Used by the shrink guard below.
+let lastSeenCloudPigCount = null;
+// Set when the person has JUST explicitly chosen to overwrite the cloud copy
+// ("Keep mine", "Keep this device's", or restoring a saved copy): the shrink
+// guard must not ask the same question a second time. Consumed by one write.
+let shrinkGuardWaived = false;
+
 // The write itself is atomic: cloudWriteOnce() sends ONE conditional UPDATE
 // ("...WHERE rev = <the revision I last saw>") so the database, not this
 // browser, decides whether we were first. If someone else saved between our
@@ -1039,6 +1048,15 @@ async function cloudWriteOnce(pigsData, pairingsData, activityData) {
         cancelLabel: "Load theirs",
         danger: true
       });
+      if (keepMine) {
+        shrinkGuardWaived = true;
+        // About to overwrite the cloud copy: keep what's there first.
+        try {
+          const full = await supaReq("GET", "/herd?id=eq.1&select=data");
+          const d = Array.isArray(full) && full[0] && full[0].data;
+          if (d && Array.isArray(d.pigs)) await captureSafetyCopy("Cloud copy replaced by \u201cKeep mine\u201d", safetyFromCloud(d), "guard");
+        } catch (_) {}
+      }
       if (!keepMine) {
         await forceCloudPull(true);
         throw new Error("CONFLICT_PULLED");
@@ -1059,6 +1077,20 @@ async function cloudWriteOnce(pigsData, pairingsData, activityData) {
   // P1 — skip the upload entirely when nothing actually changed
   const sig = payloadSig(JSON.stringify(payload));
   if (sig === lastPayloadSig) { addLog("No changes since last sync — skipping upload"); return; }
+  // Shrink guard — the last line of defence against an out-of-date device.
+  // If this save would take the cloud from N animals down to far fewer, it is
+  // almost never what anyone meant (a stale copy is the usual cause), so ask.
+  const outCount = Array.isArray(pigsData) ? pigsData.length : 0;
+  const waived = shrinkGuardWaived; shrinkGuardWaived = false;
+  if (!waived && lastSeenCloudPigCount !== null && lastSeenCloudPigCount - outCount >= 3 && outCount < lastSeenCloudPigCount * 0.8) {
+    const goOn = await confirmSheet({
+      title: "This would remove animals from the cloud",
+      body: `This device is about to replace a cloud copy of ${lastSeenCloudPigCount} animals with one of ${outCount}. Unless you just deleted lots of animals on purpose, this device is probably out of date \u2014 choose Cancel to reload the cloud copy instead (nothing is lost).`,
+      confirmLabel: "Save anyway", cancelLabel: "Cancel", danger: true
+    });
+    if (!goOn) { await forceCloudPull(true); throw new Error("CONFLICT_PULLED"); }
+    await captureSafetyCopy("Cloud copy replaced by a smaller one", null, "guard");   // (local side; the cloud side was kept at read time if different)
+  }
   const stamp = new Date().toISOString();
   const nextRev = (lastKnownRev !== null ? lastKnownRev : 0) + 1;
   let landed = false;
@@ -1075,6 +1107,7 @@ async function cloudWriteOnce(pigsData, pairingsData, activityData) {
     landed = Array.isArray(updated) && updated.length === 1;
   }
   if (!landed) return false;            // lost the race — nothing was overwritten
+  lastSeenCloudPigCount = outCount;
   lastKnownUpdatedAt = stamp;
   lastKnownRev = nextRev;
   lastPayloadSig = sig;

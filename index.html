@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Herd Manager</title>
-<link rel="stylesheet" href="style.css?v=46.9">
-<link rel="manifest" href="manifest.webmanifest?v=46.9">
+<link rel="stylesheet" href="style.css?v=46.10">
+<link rel="manifest" href="manifest.webmanifest?v=46.10">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1c1c1e" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -109,6 +109,7 @@
   <button class="sheet-item" onclick="closeSheet();cleanUpEmbeddedPhotos()"><span class="si" id="icon-cleanup" aria-hidden="true"></span>Clean up oversized photos</button>
   <button class="sheet-item" onclick="closeSheet();optimisePhotos()"><span class="si" id="icon-optimise"></span>Optimise photos (one-time)</button>
   <button class="sheet-item" onclick="closeSheet();forceCloudPull()"><span class="si">&#8635;</span>Pull latest from cloud</button>
+  <button class="sheet-item" onclick="openSafetyCopies()"><span class="si" aria-hidden="true">&#8634;</span>Recover earlier data</button>
   <button class="sheet-item" onclick="forceUpdate()"><span class="si" id="icon-refresh" aria-hidden="true"></span>Force update (clear cache &amp; reload)</button>
   <button class="sheet-item" onclick="closeSheet();handleSignOut()"><span class="si" aria-hidden="true">&#128274;</span>Sign out</button>
 
@@ -316,22 +317,23 @@
 
 <div id="print-sheet"></div>
 
-<script src="js/00-auth.js?v=46.9"></script>
-<script src="js/01-core.js?v=46.9"></script>
-<script src="js/02-photos.js?v=46.9"></script>
-<script src="js/03-storage.js?v=46.9"></script>
-<script src="js/04-family.js?v=46.9"></script>
-<script src="js/05-bulk.js?v=46.9"></script>
-<script src="js/06-features.js?v=46.9"></script>
-<script src="js/12-pairings.js?v=46.9"></script>
-<script src="js/13-health.js?v=46.9"></script>
-<script src="js/14-locations.js?v=46.9"></script>
-<script src="js/15-nails.js?v=46.9"></script>
-<script src="js/07-dashboard.js?v=46.9"></script>
-<script src="js/08-tools.js?v=46.9"></script>
-<script src="js/09-render.js?v=46.9"></script>
-<script src="js/10-profile.js?v=46.9"></script>
-<script src="js/11-app.js?v=46.9"></script>
+<script src="js/00-auth.js?v=46.10"></script>
+<script src="js/01-core.js?v=46.10"></script>
+<script src="js/02-photos.js?v=46.10"></script>
+<script src="js/03-storage.js?v=46.10"></script>
+<script src="js/04-family.js?v=46.10"></script>
+<script src="js/05-bulk.js?v=46.10"></script>
+<script src="js/06-features.js?v=46.10"></script>
+<script src="js/12-pairings.js?v=46.10"></script>
+<script src="js/13-health.js?v=46.10"></script>
+<script src="js/14-locations.js?v=46.10"></script>
+<script src="js/15-nails.js?v=46.10"></script>
+<script src="js/16-safety.js?v=46.10"></script>
+<script src="js/07-dashboard.js?v=46.10"></script>
+<script src="js/08-tools.js?v=46.10"></script>
+<script src="js/09-render.js?v=46.10"></script>
+<script src="js/10-profile.js?v=46.10"></script>
+<script src="js/11-app.js?v=46.10"></script>
 <script>
 // ── Service worker update detection ──────────────────────────────────────
 // Real bug this fixes: a service worker only checks for updates to ITSELF

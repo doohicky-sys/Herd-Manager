@@ -1,3 +1,22 @@
+# v46.10 — the 6 Dec 2026 data-loss fix
+
+**What happened.** An out-of-date device (weeks old) opened the app. At launch it tidied its old recycle bin, which — through a flaw in the v46.2+ sync code — made it look like it had unsynced edits. That queued an upload on a 1.5-second timer. The app was meanwhile waiting on the "Changes on two devices" dialog, still holding the OLD copy in memory, so the timer uploaded the old copy over the family's real data *before anyone could answer*. Every other device then pulled the old data. Reproduced exactly (one `PATCH … rev=eq.N`, matching the Supabase log) and fixed.
+
+**Fixes (each independently tested):**
+1. **Start-up gate** — nothing is uploaded until the cloud copy has been read and a decision made. Edits made meanwhile queue and go up afterwards, from the right data.
+2. **Start-up housekeeping can't mark a device "dirty"** — the recycle-bin tidy at launch is now local-only, and "does this device have unsynced edits?" is read *before* any housekeeping runs. A stale device now simply loads the cloud copy, no dialog.
+3. **Shrink guard** — a save that would take the cloud from N animals to far fewer (3+ and <80%) asks first; Cancel reloads the cloud copy. (An explicit "Keep this device's" / "Keep mine" / Restore doesn't ask twice.)
+4. **Safety copies + "Recover earlier data"** (More menu): before a device replaces its herd with another copy, or overwrites the cloud copy, it keeps what was about to be lost (IndexedDB, newest 12 automatic + 10 at decision points). Download as a normal backup file or restore. Choosing "Load cloud version" keeps your unsynced edits; choosing "Keep this device's" keeps the cloud copy it replaced.
+5. **`SUPABASE_HISTORY.sql`** — server-side history: the database itself keeps earlier versions of the herd (hourly, plus whenever a write would cut 3+ animals; newest 80), so any bad write is recoverable whatever a device does. Not yet run against your database by me.
+
+**Also fixed:** the Recent activity list could show raw `svg xmlns=…` text when two updates to one animal merged; new entries are written correctly and existing damaged ones display cleanly.
+
+Tests: 150 unit checks (R1–R16 are the incident, each safety layer and the recovery screen; the reproduction fails on v46.9), 21 function, 20 layout, 12 photo — all passing.
+
+**Update every device.** Until a device runs v46.10 it still has the old behaviour.
+
+---
+
 # v46.9 — saves are atomic; herd & breeder details sync
 
 **Atomic saves.** The save used to be check-then-write: read the revision, compare, then write — leaving a small window where two simultaneous saves could both pass the check and one would silently overwrite the other. Now the write itself is one conditional update (`UPDATE herd … WHERE rev = <the revision I saw>`), so the database decides who was first:

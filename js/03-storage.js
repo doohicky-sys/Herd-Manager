@@ -157,8 +157,10 @@ async function bootAppAfterAuth() {
   try { localStorage.removeItem("gp_pre_import_backup"); } catch(e) {}   // old full-herd copy that doubled storage use
   navGo("herd");
   setSync("Loading…", "busy");
+  bootGateOpen = false;                       // see "START-UP GATE" above
+  const wasDirty = isDirty();                 // real unsynced edits from last session — read BEFORE start-up housekeeping can touch it
   const hadLocal = loadLocal();
-  autoPurgeTrash();               // B4 — runs on every start, including offline
+  autoPurgeTrash(true);           // B4 — runs on every start, including offline (quiet: local only, never queues an upload)
   if (typeof repairFamilyLinks === "function" && repairFamilyLinks()) saveLocal();
   if (typeof repairLocations === "function" && repairLocations()) saveLocal();
   if (typeof migrateSpeciesField === "function" && migrateSpeciesField()) saveLocal();
@@ -177,7 +179,7 @@ async function bootAppAfterAuth() {
     const cloud = await cloudRead();
     // Unsynced edits from a previous session (offline, or closed mid-debounce).
     // Never silently replace them with the cloud copy.
-    if (hadLocal && isDirty() && cloud && cloud.pigs && cloud.pigs.length > 0) {
+    if (hadLocal && wasDirty && cloud && cloud.pigs && cloud.pigs.length > 0) {
       const cloudMoved = !syncBase ? true
         : (typeof syncBase.rev === "number" && lastKnownRev !== null) ? syncBase.rev !== lastKnownRev
         : syncBase.at !== lastKnownUpdatedAt;
@@ -190,15 +192,21 @@ async function bootAppAfterAuth() {
         });
       }
       if (keepLocal) {
+        if (cloudMoved) await captureSafetyCopy("Cloud copy replaced by this device's unsynced changes", safetyFromCloud(cloud), "guard");
         addLog("Unsynced local changes found — keeping them and syncing");
         renderAll();
         pendingSave = true;
+        bootGateOpen = true;
+        if (cloudMoved) shrinkGuardWaived = true;    // they just explicitly chose this device's copy
         await flushSave();
         return;
       }
+      await captureSafetyCopy("This device's unsynced changes (you chose the cloud copy)", null, "guard");
+      pendingSave = false; clearTimeout(saveTimer);    // the discarded edits must not upload by themselves
       setDirty(false);
     }
     if (cloud && cloud.pigs && cloud.pigs.length > 0) {
+      if (hadLocal) await safetyBeforeReplace("Before loading the cloud copy", cloud);    // keep what this device had, in case the cloud copy is the wrong one
       pigs = cloud.pigs.filter(p => p && typeof p === "object");
       pairings = cloud.pairings || [];
       activity = cloud.activity || [];
@@ -244,11 +252,23 @@ async function bootAppAfterAuth() {
     } else {
       setSync("⚠ Offline — tap for details", "err");
     }
+  } finally {
+    // Decision made (or the read failed): uploads may now flow. Anything that
+    // queued during start-up goes up now, from the correct data.
+    bootGateOpen = true;
+    if (pendingSave) setTimeout(() => flushSave(), 0);
   }
 }
 
 // ── Save ──────────────────────────────────────────────────────────────────────
 let pendingSave = false;
+// START-UP GATE. Until bootAppAfterAuth has read the cloud copy and decided what
+// to do with it, nothing may be uploaded: at that moment this device may be
+// holding an OUT-OF-DATE copy (days or weeks old), and any save() that fired
+// during start-up used to upload it, overwriting the family's real data.
+// Edits queue normally (pendingSave) and go up once the gate opens.
+let bootGateOpen = false;
+
 function save() {
   captureSnapshot();
   const localOk = saveLocal();
@@ -267,6 +287,7 @@ function save() {
 // B1 — the debounce means a close/background inside 1.5s used to lose the cloud
 // write silently. flushSave() is now also called when the page is hidden.
 async function flushSave() {
+  if (!bootGateOpen) return;            // still deciding between this device's copy and the cloud's
   if (!pendingSave) return;
   clearTimeout(saveTimer);
   pendingSave = false;
@@ -360,6 +381,7 @@ async function forceCloudPull(silent) {
         else if (prev !== JSON.stringify(p)) changed++;
       });
       const removed = [...before.keys()].filter(id => !incoming.some(p => p.id === id)).length;
+      await safetyBeforeReplace("Before pulling the latest from the cloud", cloud);
       pigs = incoming;
       pairings = cloud.pairings || [];
       activity = cloud.activity || [];
@@ -430,7 +452,10 @@ function logActivity(text) {
   }
   const subjectOf = s => {
     // Strip any leading emoji / HTML entity, then take the name before "'s "
-    const cleaned = String(s).replace(/^\s*(?:&#\d+;|[^A-Za-z0-9])+\s*/, "");
+    // Remove any inline-SVG icon markup FIRST. Without this the regex below ate
+    // just the leading "<" of "<svg ...>", leaving "svg xmlns=..." to be taken as
+    // part of the name and written back as visible text in Recent activity.
+    const cleaned = String(s).replace(/<[^>]*>/g, "").replace(/^\s*(?:&#\d+;|[^A-Za-z0-9])+\s*/, "");
     const m = cleaned.match(/^(.+?)['\u2019]s\s/);
     return m ? m[1].trim() : null;
   };

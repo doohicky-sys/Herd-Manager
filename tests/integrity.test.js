@@ -348,5 +348,67 @@ const loc=[{id:'loc1',species:'guinea-pig',name:'Shed',type:'cage',cols:4,rows:4
  ok(SS.server.row.rev===10&&SS.server.row.data.pigs.some(p=>p.id==='z'),'S2 if the partner saved in between, the snapshot sync backs off and their save survives');
  const SN=await mkBoot(null); SN.server.writes.length=0; await SN.w.eval('silentSnapshotSync()');
  ok(SN.server.writes.filter(x=>x.method!=='GET').length===0,'S3 with nothing in the cloud yet it writes nothing (no accidental first insert)');
+
+ // ===== v46.10: the data-loss incident =====
+ // An iPad last used weeks ago (old copy, old item in the bin) opens the app; the family's real data is in the cloud.
+ const OLD=[pig('a','Alpha'),pig('b','Beta'),pig('trash1','OldBinned',{deleted:true,deletedAt:'2026-09-01T00:00:00.000Z'})];
+ const REAL=[pig('a','Alpha'),pig('b','Beta'),pig('n1','NewPig1'),pig('c1','Whiskers',{species:'cat'}),pig('g1','Sandy',{species:'gerbil'}),pig('d1','Rex',{species:'dog'})];
+ const wr=(b)=>b.server.writes.filter(x=>x.method!=='GET');
+ const dataWrites=(b)=>wr(b).filter(x=>x.method==='PATCH'&&x.body&&x.body.rev); // real saves (rev bump); the quiet snapshot sync never bumps rev
+ const idle=(ms)=>new Promise(r=>setTimeout(r,ms));
+ const safeAll=(b)=>b.w.eval(`safetyAll()`);
+ let R1=await boot({local:{gp_local_v13:{pigs:OLD,pairings:[],activity:[],snapshots:[],locations:[]}},cloud:{data:{pigs:REAL,pairings:[],activity:[],snapshots:[]},rev:315}});
+ await idle(3500);
+ ok(R1.server.row.rev===315&&R1.server.row.data.pigs.length===6&&dataWrites(R1).length===0,'R1 THE INCIDENT: a stale device opening the app no longer uploads its old copy (cloud keeps all 6 animals, rev unchanged)');
+ ok(R1.w.__s.pigs.length===6&&R1.w.__s.pigs.some(p=>p.species==='cat')&&R1.w.__s.pigs.some(p=>p.species==='gerbil')&&R1.w.__s.pigs.some(p=>p.species==='dog'),'R2 ...and the stale device adopts the real data (cat, gerbil and dog present)');
+ ok(R1.w.localStorage.getItem('gp_dirty_v1')===null,'R3 start-up housekeeping (purging the old bin) no longer marks the device as having unsynced changes');
+ // safety copy of what the stale device held
+ let list1=await R1.w.eval('safetyAll()');
+ ok(list1.length===1&&list1[0].kind==='auto'&&list1[0].data.pigs.some(p=>p.id==='trash1')===false&&list1[0].data.pigs.some(p=>p.id==='a'),'R4 the stale device\'s own old copy was kept before being replaced');
+ // dirty device (real unsynced edits) + cloud moved on -> dialog; NOTHING uploaded until a human answers
+ const dirtyLocal={gp_local_v13:{pigs:[pig('a','Alpha'),pig('b','Beta'),pig('e1','OfflineEdit')],pairings:[],activity:[],snapshots:[],locations:[]},gp_dirty_v1:'1',gp_sync_base_v1:{rev:300,at:'x'}};
+ const R2=await boot({local:dirtyLocal,cloud:{data:{pigs:REAL,pairings:[],activity:[],snapshots:[]},rev:315}});
+ document_=()=>R2.w.document;
+ R2.w.eval('save()');                      // an edit / timer fires while the dialog is still open
+ await idle(3500);
+ ok(!!R2.w.document.querySelector('.confirm-wrap')&&dataWrites(R2).length===0&&R2.server.row.rev===315,'R5 with the "changes on two devices" dialog open, 3.5 s pass and NOTHING is uploaded (the start-up gate)');
+ await clickBtn('cancel'); await idle(600);      // "Load cloud version"
+ ok(R2.server.row.data.pigs.length===6&&dataWrites(R2).length===0,'R6 choosing "Load cloud version" leaves the cloud untouched and uploads nothing');
+ ok(R2.w.__s.pigs.some(p=>p.species==='cat')&&!R2.w.__s.pigs.some(p=>p.id==='e1'),'R7 ...and the device now shows the cloud\'s data');
+ const l2=await R2.w.eval('safetyAll()');
+ ok(l2.some(c=>c.kind==='guard'&&c.data.pigs.some(p=>p.id==='e1')),'R8 the discarded unsynced edits were kept as a safety copy');
+ const R3=await boot({local:dirtyLocal,cloud:{data:{pigs:REAL,pairings:[],activity:[],snapshots:[]},rev:315}});
+ document_=()=>R3.w.document;
+ await idle(400); await clickBtn('ok'); await idle(800);   // "Keep this device's"
+ ok(R3.server.row.data.pigs.length===3&&R3.server.row.rev===316,'R9 choosing "Keep this device\'s" does overwrite the cloud — but only after the click');
+ const l3=await R3.w.eval('safetyAll()');
+ ok(l3.some(c=>c.kind==='guard'&&c.data.pigs.some(p=>p.species==='cat')),'R10 ...and the cloud copy it replaced (with the cat) was kept as a safety copy');
+ // shrink guard
+ const many=Array.from({length:10},(_,i)=>pig('m'+i,'M'+i));
+ const R4=await boot({local:{gp_local_v13:{pigs:many,pairings:[],activity:[],snapshots:[],locations:[]}},cloud:{data:{pigs:many,pairings:[],activity:[],snapshots:[]},rev:40}});
+ document_=()=>R4.w.document; await idle(500);
+ R4.w.eval('pigs=pigs.slice(0,3); save()'); const sp=R4.w.eval('flushSave()'); await idle(300);
+ ok(!!R4.w.document.querySelector('.confirm-wrap')&&R4.server.row.data.pigs.length===10,'R11 a save that would cut the cloud from 10 animals to 3 asks first (and nothing is written yet)');
+ await clickBtn('cancel'); await sp; await idle(300);
+ ok(R4.server.row.data.pigs.length===10&&R4.w.__s.pigs.length===10,'R12 cancelling reloads the cloud copy; nothing lost');
+ R4.w.eval('pigs=pigs.slice(0,3); save()'); const sp2=R4.w.eval('flushSave()'); await idle(300); await clickBtn('ok'); await sp2; await idle(400);
+ ok(R4.server.row.data.pigs.length===3,'R13 "Save anyway" still works when it really is intended');
+ // recover UI
+ R1.w.eval('openSafetyCopies()'); await idle(300);
+ ok(/Recover earlier data/.test(R1.w.document.getElementById('me').innerHTML)&&/Restore/.test(R1.w.document.getElementById('me').innerHTML),'R14 "Recover earlier data" lists the saved copy with Download and Restore');
+ const lst=await R1.w.eval('safetyAll()'); const cid=lst[0].id;
+ let blobR=null; R1.w.URL.createObjectURL=b=>{blobR=b;return 'blob:x'}; R1.w.URL.revokeObjectURL=()=>{}; R1.w.HTMLAnchorElement.prototype.click=function(){};
+ await R1.w.eval(`downloadSafetyCopy(${cid})`);
+ const txtR=blobR?await new Promise(res=>{const r=new R1.w.FileReader();r.onload=()=>res(r.result);r.readAsText(blobR)}):'{}';
+ ok(JSON.parse(txtR).pigs.some(p=>p.id==='a')&&JSON.parse(txtR).recoveredCopy===true,'R15 Download produces a normal backup file from the saved copy');
+ document_=()=>R1.w.document;
+ const rp=R1.w.eval(`restoreSafetyCopy(${cid})`); await idle(200); await clickBtn('ok'); await rp; await idle(600);
+ ok(R1.w.__s.pigs.length===2&&R1.w.__s.pigs.every(p=>['a','b'].includes(p.id))&&R1.server.row.data.pigs.length===2,'R16 Restore puts the saved copy (Alpha, Beta) back on screen and syncs it to the cloud');
+
+ // activity merge no longer leaks icon markup into the text
+ const AB=await boot({local:{gp_local_v13:{pigs:[pig('a','Alpha')],pairings:[],activity:[],snapshots:[],locations:[]}},cloud:{data:{pigs:[pig('a','Alpha')],pairings:[],activity:[],snapshots:[]},rev:1}});
+ AB.w.eval(`activity=[]; logActivity(icon("home",14,"icon-inline")+" Megan's weight was recorded"); logActivity("Megan's profile was updated");`);
+ ok(AB.w.eval('activity.length')===1&&!/svg|xmlns/.test(AB.w.eval('activity[0].text')),'V1 merging two updates to one animal no longer writes icon markup into the text ('+AB.w.eval('activity[0].text')+')');
+ ok(AB.w.eval(`cleanActivityText('svg xmlns="http://www.w3.org/2000/svg" width="14" height="14"> Megan\\'s profile was updated')`)==="Megan's profile was updated",'V2 entries already damaged by the old bug display cleanly');
  console.log(fail? '\n'+fail+' FAILED':'\nALL PASSED'); process.exit(fail?1:0);
 })().catch(e=>{console.error(e);process.exit(2)});
